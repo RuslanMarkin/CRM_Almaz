@@ -9,11 +9,37 @@ export interface WaybillPrintData {
   waybill: Waybill;
   contract?: Contract | null;
   specification?: Specification | null;
+  purchaseContract?: Contract | null;
+  purchaseSpecification?: Specification | null;
+  carriageContract?: Contract | null;
   supplier?: Counterparty | null;
   buyer?: Counterparty | null;
   carrier?: Counterparty | null;
   vehicleOwner?: Counterparty | null;
   payer?: Counterparty | null;
+}
+
+export function resolveWaybillPrintBasis(data: WaybillPrintData): {
+  contract?: Contract | null;
+  specification?: Specification | null;
+} {
+  const kind = data.waybill.printBasisKind ?? "sale";
+  if (kind === "purchase") {
+    return {
+      contract: data.purchaseContract ?? data.contract ?? null,
+      specification: data.purchaseSpecification ?? data.specification ?? null,
+    };
+  }
+  if (kind === "carriage") {
+    return {
+      contract: data.carriageContract ?? null,
+      specification: null,
+    };
+  }
+  return {
+    contract: data.contract ?? null,
+    specification: data.specification ?? null,
+  };
 }
 
 function escapeHtml(value: unknown): string {
@@ -85,12 +111,6 @@ function formatNumber(value: string | number | null | undefined, digits = 2): st
   }).format(number);
 }
 
-function formatKg(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "";
-  const tons = Number(value);
-  return Number.isFinite(tons) ? formatNumber(tons * 1000, 0) : String(value);
-}
-
 function partyLine(party: Counterparty | null | undefined, fallback?: string | null): string {
   const parts = [
     fallback || party?.name,
@@ -104,13 +124,6 @@ function partyLine(party: Counterparty | null | undefined, fallback?: string | n
 
 function partyOkpo(party: Counterparty | null | undefined): string {
   return party?.okpo ?? "";
-}
-
-function calculateAmount(waybill: Waybill): string {
-  const net = Number(waybill.netWeight);
-  const price = Number(waybill.pricePerUnit);
-  if (!Number.isFinite(net) || !Number.isFinite(price)) return "";
-  return formatNumber(net * price, 2);
 }
 
 function formatBasisLine(contract?: Contract | null, specification?: Specification | null): string {
@@ -384,7 +397,7 @@ export function generateWaybillPrintHtml(data: WaybillPrintData): string {
         </thead>
         <tbody>
           <tr class="numbers"><td></td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td></tr>
-          <tr><td class="left">Отправлено</td><td>${text(waybill.packageType || "н/у")}</td><td>${text(formatNumber(waybill.quantity, 3))}</td><td>${text(waybill.cargoClass)}</td><td class="gray">${text(formatKg(waybill.grossWeight))}</td><td class="gray">${text(formatKg(waybill.tareWeight))}</td><td class="gray">${text(formatKg(waybill.netWeight))}</td><td class="gray">${text(formatNumber(waybill.pricePerUnit))}</td><td class="gray">${text(calculateAmount(waybill))}</td></tr>
+          <tr><td class="left">Отправлено</td><td>${text(waybill.packageType || "н/у")}</td><td></td><td>${text(waybill.cargoClass)}</td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td></tr>
           <tr><td class="left">Принято</td><td></td><td></td><td>Х</td><td></td><td></td><td></td><td></td><td></td></tr>
         </tbody>
       </table>
@@ -410,7 +423,7 @@ export function generateWaybillPrintHtml(data: WaybillPrintData): string {
         <div><div class="fill">&nbsp;</div><div class="caption">(подпись)</div></div>
         <div><div class="fill">&nbsp;</div><div class="caption">(расшифровка подписи)</div></div>
       </div>
-      <div style="margin-top:1.4mm">Продукцию к перевозке: количество мест <span class="underline" style="display:inline-block;width:35mm">&nbsp;</span> массой, нетто, кг <span class="underline" style="display:inline-block;width:28mm">${text(formatKg(waybill.netWeight))}</span></div>
+      <div style="margin-top:1.4mm">Продукцию к перевозке: количество мест <span class="underline" style="display:inline-block;width:35mm">&nbsp;</span> массой, нетто, кг <span class="underline" style="display:inline-block;width:28mm">&nbsp;</span></div>
       <div class="signature-row driver">
         <div>сдал</div>
         <div><div class="fill">Лицо-составитель ТТН</div><div class="caption">(должность)</div></div>
@@ -421,7 +434,10 @@ export function generateWaybillPrintHtml(data: WaybillPrintData): string {
       </div>
       <div class="attachment">
         <div>Приложение</div>
-        <div><div class="underline red">${text([formatBasisLine(data.contract, data.specification), waybill.declarationInfo].filter(Boolean).join("; "))}</div><div class="caption">(договор, спецификация, свидетельство, паспорт, сертификаты и т.д.)</div></div>
+        <div><div class="underline red">${text((() => {
+          const basis = resolveWaybillPrintBasis(data);
+          return [formatBasisLine(basis.contract, basis.specification), waybill.declarationInfo].filter(Boolean).join("; ");
+        })())}</div><div class="caption">(договор, спецификация, свидетельство, паспорт, сертификаты и т.д.)</div></div>
         <div>на</div>
         <div><span class="underline" style="display:inline-block;width:12mm">&nbsp;</span> листах</div>
       </div>

@@ -197,6 +197,7 @@ export function AddContractSpecificationModal({
         utils.specifications.list.invalidate(),
         utils.attachments.list.invalidate(),
         utils.contracts.list.invalidate(),
+        utils.deals.list.invalidate(),
       ]);
 
       onSuccess?.();

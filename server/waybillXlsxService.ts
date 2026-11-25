@@ -1,9 +1,13 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { promisify } from "util";
 import zlib from "zlib";
 import type { Counterparty } from "../drizzle/schema";
-import type { WaybillPrintData } from "./waybillPrintService";
+import { resolveWaybillPrintBasis, type WaybillPrintData } from "./waybillPrintService";
+
+const inflateRawAsync = promisify(zlib.inflateRaw);
+const deflateRawAsync = promisify(zlib.deflateRaw);
 
 interface ZipEntry {
   name: string;
@@ -14,6 +18,8 @@ interface ZipEntry {
   localHeaderOffset: number;
   data: Buffer;
 }
+
+let cachedTemplateBuffer: Buffer | null = null;
 
 function getDirname(): string {
   try {
@@ -40,6 +46,13 @@ function getTemplatePath(): string {
   return candidates[0];
 }
 
+function getTemplateBuffer(): Buffer {
+  if (!cachedTemplateBuffer) {
+    cachedTemplateBuffer = fs.readFileSync(getTemplatePath());
+  }
+  return cachedTemplateBuffer;
+}
+
 const CRC_TABLE = makeCrcTable();
 
 function makeCrcTable(): number[] {
@@ -54,13 +67,20 @@ function makeCrcTable(): number[] {
   return table;
 }
 
-function crc32(data: Buffer): number {
+function crc32Fallback(data: Buffer): number {
   let crc = 0xffffffff;
   for (let i = 0; i < data.length; i++) {
     const byte = data[i];
     crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
   }
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+function fastCrc32(data: Buffer): number {
+  if (typeof (zlib as any).crc32 === "function") {
+    return ((zlib as any).crc32(data) >>> 0);
+  }
+  return crc32Fallback(data);
 }
 
 function findEndOfCentralDirectory(buffer: Buffer): number {
@@ -71,11 +91,19 @@ function findEndOfCentralDirectory(buffer: Buffer): number {
   throw new Error("Invalid XLSX template: central directory not found");
 }
 
-function readZip(buffer: Buffer): ZipEntry[] {
+async function readZip(buffer: Buffer): Promise<ZipEntry[]> {
   const eocdOffset = findEndOfCentralDirectory(buffer);
   const entryCount = buffer.readUInt16LE(eocdOffset + 10);
   const centralDirectoryOffset = buffer.readUInt32LE(eocdOffset + 16);
-  const entries: ZipEntry[] = [];
+  const rawEntries: Array<{
+    name: string;
+    compression: number;
+    crc: number;
+    compressedSize: number;
+    uncompressedSize: number;
+    localHeaderOffset: number;
+    compressed: Buffer;
+  }> = [];
 
   let offset = centralDirectoryOffset;
   for (let i = 0; i < entryCount; i++) {
@@ -97,34 +125,56 @@ function readZip(buffer: Buffer): ZipEntry[] {
     const localExtraLength = buffer.readUInt16LE(localHeaderOffset + 28);
     const dataOffset = localHeaderOffset + 30 + localNameLength + localExtraLength;
     const compressed = buffer.subarray(dataOffset, dataOffset + compressedSize);
-    const data = compression === 8 ? zlib.inflateRawSync(compressed) : Buffer.from(compressed);
 
-    entries.push({
+    rawEntries.push({
       name,
       compression,
       crc,
       compressedSize,
       uncompressedSize,
       localHeaderOffset,
-      data,
+      compressed,
     });
     offset += 46 + nameLength + extraLength + commentLength;
   }
 
+  const entries: ZipEntry[] = await Promise.all(
+    rawEntries.map(async (entry) => {
+      const data =
+        entry.compression === 8
+          ? await inflateRawAsync(entry.compressed)
+          : Buffer.from(entry.compressed);
+      return {
+        name: entry.name,
+        compression: entry.compression,
+        crc: entry.crc,
+        compressedSize: entry.compressedSize,
+        uncompressedSize: entry.uncompressedSize,
+        localHeaderOffset: entry.localHeaderOffset,
+        data,
+      };
+    })
+  );
+
   return entries;
 }
 
-function writeZip(entries: ZipEntry[]): Buffer {
+async function writeZip(entries: ZipEntry[]): Promise<Buffer> {
+  const compressedEntries = await Promise.all(
+    entries.map(async (entry) => {
+      const name = Buffer.from(entry.name, "utf8");
+      const data = entry.data;
+      const compressed = await deflateRawAsync(data);
+      const crc = fastCrc32(data);
+      return { name, data, compressed, crc };
+    })
+  );
+
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
 
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, "utf8");
-    const data = entry.data;
-    const compressed = zlib.deflateRawSync(data);
-    const crc = crc32(data);
-
+  for (const { name, data, compressed, crc } of compressedEntries) {
     const local = Buffer.alloc(30 + name.length);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
@@ -180,8 +230,16 @@ function writeZip(entries: ZipEntry[]): Buffer {
   return Buffer.concat([...localParts, centralDirectory, eocd]);
 }
 
+function sanitizeSpreadsheetValue(value: unknown): string {
+  const str = String(value ?? "");
+  if (/^[=+@\-\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 function escapeXml(value: unknown): string {
-  return String(value ?? "")
+  return sanitizeSpreadsheetValue(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
@@ -267,12 +325,6 @@ function formatNumber(value: string | number | null | undefined, digits = 2): st
   }).format(number);
 }
 
-function formatKg(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "";
-  const tons = Number(value);
-  return Number.isFinite(tons) ? formatNumber(tons * 1000, 0) : String(value);
-}
-
 function partyLine(party: Counterparty | null | undefined, fallback?: string | null): string {
   return [
     fallback || party?.name,
@@ -281,13 +333,6 @@ function partyLine(party: Counterparty | null | undefined, fallback?: string | n
     party?.legalAddress,
     party?.phone,
   ].filter(Boolean).join(", ");
-}
-
-function calculateAmount(data: WaybillPrintData): string {
-  const net = Number(data.waybill.netWeight);
-  const price = Number(data.waybill.pricePerUnit);
-  if (!Number.isFinite(net) || !Number.isFinite(price)) return "";
-  return formatNumber(net * price, 2);
 }
 
 function formatPersonSignatureName(value: string | null | undefined): string {
@@ -303,24 +348,25 @@ function formatPersonSignatureName(value: string | null | undefined): string {
 
 function basisLine(data: WaybillPrintData): string {
   const parts: string[] = [];
-  const isCarriage = data.contract?.contractKind === "carriage";
-  if (data.contract?.number) {
+  const basis = resolveWaybillPrintBasis(data);
+  const isCarriage = basis.contract?.contractKind === "carriage";
+  if (basis.contract?.number) {
     const contractPrefix = isCarriage ? "Договор перевозки" : "Договор";
     parts.push(
       [
-        `${contractPrefix} № ${data.contract.number}`,
-        data.contract.startDate ? `от ${formatDate(data.contract.startDate)}` : null,
+        `${contractPrefix} № ${basis.contract.number}`,
+        basis.contract.startDate ? `от ${formatDate(basis.contract.startDate)}` : null,
       ]
         .filter(Boolean)
         .join(" ")
     );
   }
-  if (data.specification?.number) {
+  if (basis.specification?.number) {
     const specPrefix = isCarriage ? "Заявка" : "Спецификация";
     parts.push(
       [
-        `${specPrefix} № ${data.specification.number}`,
-        data.specification.startDate ? `от ${formatDate(data.specification.startDate)}` : null,
+        `${specPrefix} № ${basis.specification.number}`,
+        basis.specification.startDate ? `от ${formatDate(basis.specification.startDate)}` : null,
       ]
         .filter(Boolean)
         .join(" ")
@@ -370,16 +416,16 @@ function updateSheet1(xml: string, data: WaybillPrintData): string {
     AV39: formatNumber(waybill.impurityPercent),
     CE39: formatNumber(waybill.moisturePercent),
     U45: waybill.packageType || "н/у",
-    AB45: formatNumber(waybill.quantity, 3),
+    AB45: "",
     AK45: waybill.cargoClass,
-    AS45: formatKg(waybill.grossWeight),
-    BB45: formatKg(waybill.tareWeight),
-    BK45: formatKg(waybill.netWeight),
-    BT45: formatNumber(waybill.pricePerUnit),
-    CJ45: calculateAmount(data),
+    AS45: "",
+    BB45: "",
+    BK45: "",
+    BT45: "",
+    CJ45: "",
     AZ59: "",
     CA59: "",
-    CA61: formatKg(waybill.netWeight),
+    CA61: "",
     W63: "",
     AJ63: "",
     BX63: "",
@@ -402,9 +448,9 @@ function updateSheet2(xml: string, data: WaybillPrintData): string {
   return Object.entries(values).reduce((sheet, [cell, value]) => setCellValue(sheet, cell, value), xml);
 }
 
-export function generateWaybillXlsx(data: WaybillPrintData): Buffer {
-  const template = fs.readFileSync(getTemplatePath());
-  const entries = readZip(template);
+export async function generateWaybillXlsx(data: WaybillPrintData): Promise<Buffer> {
+  const template = getTemplateBuffer();
+  const entries = await readZip(template);
 
   for (const entry of entries) {
     if (entry.name === "xl/worksheets/sheet1.xml") {

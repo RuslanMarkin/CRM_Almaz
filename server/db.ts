@@ -24,6 +24,7 @@ import {
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 import { resolveWaybillClosure, type WaybillClosureInput } from "./waybillClosure";
+import { getWaybillEffectiveTonnage } from "../shared/dealEconomics";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -266,6 +267,186 @@ export async function getDealByNumber(number: string) {
   return result[0];
 }
 
+export async function getDealBySaleSpecificationId(saleSpecificationId: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  const result = await db
+    .select()
+    .from(deals)
+    .where(and(eq(deals.saleSpecificationId, saleSpecificationId), isNull(deals.deletedAt)))
+    .limit(1);
+  return result[0];
+}
+
+export async function getNextDealNumberFromDb(): Promise<string> {
+  const existing = await getDeals();
+  const year = new Date().getFullYear();
+  const prefix = `СД-${year}/`;
+  let maxSeq = 0;
+
+  for (const d of existing) {
+    if (!d.number || !d.number.startsWith(prefix)) continue;
+    const parsed = parseInt(d.number.slice(prefix.length), 10);
+    if (!Number.isNaN(parsed) && parsed > maxSeq) {
+      maxSeq = parsed;
+    }
+  }
+
+  const nextVal = maxSeq + 1;
+  const suffix = nextVal < 10 ? `0${nextVal}` : String(nextVal);
+  return `${prefix}${suffix}`;
+}
+
+export async function createDealFromSpecification(specificationId: number, customNumber?: string) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+
+  const specData = await getSpecificationById(specificationId);
+  if (!specData) {
+    throw new Error("Спецификация не найдена");
+  }
+  if (specData.contract?.contractKind !== "sale") {
+    throw new Error("Сделку можно сформировать только из продажной спецификации (договор реализации)");
+  }
+
+  const spec = specData.specification;
+  if (spec.dealId) {
+    const existingByLink = await getDealById(spec.dealId);
+    if (existingByLink) {
+      throw new Error(`По этой спецификации уже создана сделка № ${existingByLink.number}`);
+    }
+  }
+  const existingBySaleSpec = await getDealBySaleSpecificationId(spec.id);
+  if (existingBySaleSpec) {
+    if (spec.dealId !== existingBySaleSpec.id) {
+      await updateSpecification(spec.id, { dealId: existingBySaleSpec.id });
+    }
+    throw new Error(`По этой спецификации уже создана сделка № ${existingBySaleSpec.number}`);
+  }
+
+  const number = customNumber?.trim() || (await getNextDealNumberFromDb());
+  const duplicate = await getDealByNumber(number);
+  if (duplicate) {
+    throw new Error(`Сделка с номером «${number}» уже существует`);
+  }
+
+  const created = await createDeal({
+    number,
+    saleSpecificationId: spec.id,
+    buyerId: spec.counterpartyId,
+    sellerId: null,
+    cargoName: spec.cargoName || specData.contract?.subject || "Зерно",
+    plannedVolume: spec.volumeTotal ?? undefined,
+    salePrice: spec.pricePerUnit ?? undefined,
+    currency: spec.currency ?? "RUB",
+    startDate: spec.startDate ?? undefined,
+    endDate: spec.endDate ?? undefined,
+    status: "active",
+  });
+
+  if (!created) throw new Error("Не удалось создать сделку");
+
+  await db
+    .update(specifications)
+    .set({ dealId: created.id })
+    .where(eq(specifications.id, spec.id));
+
+  await syncDealFromWaybills(spec.id);
+  return getDealById(created.id);
+}
+
+export async function syncDealFromWaybills(saleSpecificationId: number) {
+  const db = await getDb();
+  if (!db) return;
+
+  const specData = await getSpecificationById(saleSpecificationId);
+  if (!specData) return;
+
+  const deal =
+    (specData.specification.dealId ? await getDealById(specData.specification.dealId) : undefined) ??
+    (await getDealBySaleSpecificationId(saleSpecificationId));
+  if (!deal) return;
+
+  const linkedWaybills = await db
+    .select()
+    .from(waybills)
+    .where(
+      and(
+        eq(waybills.specificationId, saleSpecificationId),
+        isNull(waybills.deletedAt),
+        sql`${waybills.status} != 'cancelled'`
+      )
+    );
+
+  const sellerIdsSet = new Set<number>();
+  const carrierIdsSet = new Set<number>();
+  const purchaseSpecIdsSet = new Set<number>();
+
+  for (const wb of linkedWaybills) {
+    if (wb.supplierId) sellerIdsSet.add(wb.supplierId);
+    if (wb.carrierId) carrierIdsSet.add(wb.carrierId);
+    if (wb.purchaseSpecificationId) purchaseSpecIdsSet.add(wb.purchaseSpecificationId);
+  }
+
+  let weightedPriceSum = 0;
+  let totalTonnage = 0;
+  let simplePriceSum = 0;
+  let simplePriceCount = 0;
+
+  const purchaseSpecsMap = new Map<number, Awaited<ReturnType<typeof getSpecificationById>>>();
+  for (const pSpecId of Array.from(purchaseSpecIdsSet)) {
+    const pSpec = await getSpecificationById(pSpecId);
+    if (pSpec) {
+      purchaseSpecsMap.set(pSpecId, pSpec);
+      if (pSpec.specification.counterpartyId) {
+        sellerIdsSet.add(pSpec.specification.counterpartyId);
+      }
+      if (!pSpec.specification.dealId) {
+        await db
+          .update(specifications)
+          .set({ dealId: deal.id })
+          .where(eq(specifications.id, pSpecId));
+      }
+    }
+  }
+
+  for (const wb of linkedWaybills) {
+    const pSpec = wb.purchaseSpecificationId ? purchaseSpecsMap.get(wb.purchaseSpecificationId) : undefined;
+    const pPrice = Number(pSpec?.specification.pricePerUnit ?? 0);
+    if (Number.isFinite(pPrice) && pPrice > 0) {
+      const tons = getWaybillEffectiveTonnage(wb);
+      if (tons > 0) {
+        weightedPriceSum += tons * pPrice;
+        totalTonnage += tons;
+      }
+      simplePriceSum += pPrice;
+      simplePriceCount += 1;
+    }
+  }
+
+  const avgPurchasePrice =
+    totalTonnage > 0
+      ? weightedPriceSum / totalTonnage
+      : simplePriceCount > 0
+        ? simplePriceSum / simplePriceCount
+        : 0;
+
+  const sellerIdsArr = Array.from(sellerIdsSet);
+  const carrierIdsArr = Array.from(carrierIdsSet);
+
+  await db
+    .update(deals)
+    .set({
+      saleSpecificationId: deal.saleSpecificationId ?? saleSpecificationId,
+      sellerId: sellerIdsArr[0] ?? null,
+      sellerIds: sellerIdsArr.length > 0 ? JSON.stringify(sellerIdsArr) : null,
+      carrierId: carrierIdsArr[0] ?? null,
+      carrierIds: carrierIdsArr.length > 0 ? JSON.stringify(carrierIdsArr) : null,
+      purchasePrice: avgPurchasePrice > 0 ? avgPurchasePrice.toFixed(2) : null,
+    })
+    .where(eq(deals.id, deal.id));
+}
+
 export async function createDeal(data: InsertDeal) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
@@ -322,10 +503,12 @@ export async function getSpecifications(opts?: {
         id: counterparties.id,
         name: counterparties.name,
         shortName: counterparties.shortName,
+        businessRole: counterparties.businessRole,
       },
       contract: {
         id: contracts.id,
         number: contracts.number,
+        contractKind: contracts.contractKind,
       },
     })
     .from(specifications)
@@ -366,6 +549,36 @@ export async function updateSpecification(id: number, data: Partial<InsertSpecif
   const db = await getDb();
   if (!db) throw new Error("DB not available");
   await db.update(specifications).set(data).where(and(eq(specifications.id, id), isNull(specifications.deletedAt)));
+
+  const updated = await getSpecificationById(id);
+  if (!updated) return;
+
+  if (updated.contract?.contractKind === "sale") {
+    const deal =
+      (updated.specification.dealId ? await getDealById(updated.specification.dealId) : undefined) ??
+      (await getDealBySaleSpecificationId(id));
+    if (deal) {
+      await db
+        .update(deals)
+        .set({
+          cargoName: updated.specification.cargoName || deal.cargoName,
+          plannedVolume: updated.specification.volumeTotal ?? deal.plannedVolume,
+          salePrice: updated.specification.pricePerUnit ?? deal.salePrice,
+        })
+        .where(eq(deals.id, deal.id));
+    }
+  } else if (updated.contract?.contractKind === "purchase") {
+    const affectedWaybills = await db
+      .select({ specificationId: waybills.specificationId })
+      .from(waybills)
+      .where(and(eq(waybills.purchaseSpecificationId, id), isNull(waybills.deletedAt)));
+    const saleSpecIds = new Set(
+      affectedWaybills.map((w) => w.specificationId).filter((v): v is number => typeof v === "number" && v > 0)
+    );
+    for (const sId of Array.from(saleSpecIds)) {
+      await syncDealFromWaybills(sId);
+    }
+  }
 }
 
 export async function deleteSpecification(id: number, actor: string) {
@@ -503,6 +716,7 @@ export async function getWaybills(opts?: {
   search?: string;
   status?: string;
   specificationId?: number;
+  purchaseSpecificationId?: number;
   counterpartyId?: number;
 }) {
   const db = await getDb();
@@ -520,7 +734,17 @@ export async function getWaybills(opts?: {
     );
   }
   if (opts?.status) conditions.push(sql`${waybills.status} = ${opts.status}`);
-  if (opts?.specificationId) conditions.push(eq(waybills.specificationId, opts.specificationId));
+  if (opts?.specificationId) {
+    conditions.push(
+      or(
+        eq(waybills.specificationId, opts.specificationId),
+        eq(waybills.purchaseSpecificationId, opts.specificationId)
+      )
+    );
+  }
+  if (opts?.purchaseSpecificationId) {
+    conditions.push(eq(waybills.purchaseSpecificationId, opts.purchaseSpecificationId));
+  }
   if (opts?.counterpartyId) {
     conditions.push(
       or(
@@ -549,21 +773,51 @@ export async function getWaybillDetails(id: number) {
   const waybill = await getWaybillById(id);
   if (!waybill) return undefined;
 
-  const [specificationData, contractData, supplier, buyer, carrier, vehicleOwner, payer] =
-    await Promise.all([
-      waybill.specificationId ? getSpecificationById(waybill.specificationId) : undefined,
-      waybill.contractId ? getContractById(waybill.contractId) : undefined,
-      waybill.supplierId ? getCounterpartyById(waybill.supplierId) : undefined,
-      waybill.buyerId ? getCounterpartyById(waybill.buyerId) : undefined,
-      waybill.carrierId ? getCounterpartyById(waybill.carrierId) : undefined,
-      waybill.vehicleOwnerId ? getCounterpartyById(waybill.vehicleOwnerId) : undefined,
-      waybill.payerId ? getCounterpartyById(waybill.payerId) : undefined,
-    ]);
+  const db = await getDb();
+  const [
+    specificationData,
+    contractData,
+    purchaseSpecificationData,
+    purchaseContractData,
+    supplier,
+    buyer,
+    carrier,
+    vehicleOwner,
+    payer,
+    carriageContractRows,
+  ] = await Promise.all([
+    waybill.specificationId ? getSpecificationById(waybill.specificationId) : undefined,
+    waybill.contractId ? getContractById(waybill.contractId) : undefined,
+    waybill.purchaseSpecificationId ? getSpecificationById(waybill.purchaseSpecificationId) : undefined,
+    waybill.purchaseContractId ? getContractById(waybill.purchaseContractId) : undefined,
+    waybill.supplierId ? getCounterpartyById(waybill.supplierId) : undefined,
+    waybill.buyerId ? getCounterpartyById(waybill.buyerId) : undefined,
+    waybill.carrierId ? getCounterpartyById(waybill.carrierId) : undefined,
+    waybill.vehicleOwnerId ? getCounterpartyById(waybill.vehicleOwnerId) : undefined,
+    waybill.payerId ? getCounterpartyById(waybill.payerId) : undefined,
+    waybill.carrierId && db
+      ? db
+          .select()
+          .from(contracts)
+          .where(
+            and(
+              eq(contracts.counterpartyId, waybill.carrierId),
+              eq(contracts.contractKind, "carriage"),
+              isNull(contracts.deletedAt)
+            )
+          )
+          .orderBy(desc(contracts.createdAt))
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
 
   return {
     waybill,
     specification: specificationData?.specification ?? null,
     contract: contractData?.contract ?? specificationData?.contract ?? null,
+    purchaseSpecification: purchaseSpecificationData?.specification ?? null,
+    purchaseContract: purchaseContractData?.contract ?? purchaseSpecificationData?.contract ?? null,
+    carriageContract: carriageContractRows[0] ?? null,
     supplier: supplier ?? null,
     buyer: buyer ?? null,
     carrier: carrier ?? null,
@@ -583,6 +837,7 @@ export async function getLastCarrierData(carrierId: number) {
       trailerNumber: waybills.trailerNumber,
       vehicleOwnerId: waybills.vehicleOwnerId,
       vehicleOwnerName: waybills.vehicleOwnerName,
+      carrierTariff: waybills.carrierTariff,
     })
     .from(waybills)
     .where(and(eq(waybills.carrierId, carrierId), isNull(waybills.deletedAt)))
@@ -602,23 +857,56 @@ async function hydrateWaybillData(data: Partial<InsertWaybill>) {
     const specData = await getSpecificationById(hydrated.specificationId);
     if (!specData) throw new Error("Specification not found");
     const spec = specData.specification;
-    const supplier = specData.counterparty;
+    const specParty = specData.counterparty;
+    const isSaleSpec = specData.contract?.contractKind === "sale";
 
     if (hydrated.contractId && hydrated.contractId !== spec.contractId) {
       throw new Error("Specification does not belong to the selected contract");
     }
     hydrated.contractId ??= spec.contractId;
-    hydrated.supplierId ??= supplier?.id ?? spec.counterpartyId;
-    hydrated.supplierName ??= supplier?.shortName ?? supplier?.name ?? undefined;
-    hydrated.loadingAddress ??= spec.loadingAddress ?? preferredAddress(supplier ?? undefined);
-    hydrated.unloadingAddress ??= spec.unloadingAddress ?? undefined;
+
+    if (isSaleSpec) {
+      hydrated.buyerId ??= specParty?.id ?? spec.counterpartyId;
+      hydrated.buyerName ??= specParty?.shortName ?? specParty?.name ?? undefined;
+      hydrated.unloadingAddress ??= spec.unloadingAddress ?? preferredAddress(specParty ?? undefined);
+      if (spec.loadingAddress && !hydrated.loadingAddress) {
+        hydrated.loadingAddress = spec.loadingAddress;
+      }
+    } else {
+      hydrated.supplierId ??= specParty?.id ?? spec.counterpartyId;
+      hydrated.supplierName ??= specParty?.shortName ?? specParty?.name ?? undefined;
+      hydrated.loadingAddress ??=
+        spec.loadingAddress ?? specParty?.loadingAddress ?? preferredAddress(specParty ?? undefined);
+      hydrated.unloadingAddress ??= spec.unloadingAddress ?? undefined;
+    }
+
     hydrated.cargoName ??= spec.cargoName ?? undefined;
     hydrated.pricePerUnit ??= spec.pricePerUnit ?? undefined;
     hydrated.currency ??= spec.currency ?? "RUB";
   }
 
+  if (hydrated.purchaseSpecificationId) {
+    const pSpecData = await getSpecificationById(hydrated.purchaseSpecificationId);
+    if (!pSpecData) throw new Error("Purchase specification not found");
+    const pSpec = pSpecData.specification;
+    const pSupplier = pSpecData.counterparty;
+
+    if (hydrated.purchaseContractId && hydrated.purchaseContractId !== pSpec.contractId) {
+      throw new Error("Purchase specification does not belong to the selected purchase contract");
+    }
+    hydrated.purchaseContractId ??= pSpec.contractId;
+    hydrated.supplierId ??= pSupplier?.id ?? pSpec.counterpartyId;
+    hydrated.supplierName ??= pSupplier?.shortName ?? pSupplier?.name ?? undefined;
+    hydrated.loadingAddress ??=
+      pSpec.loadingAddress ?? pSupplier?.loadingAddress ?? preferredAddress(pSupplier ?? undefined);
+    hydrated.cargoName ??= pSpec.cargoName ?? undefined;
+  }
+
   if (hydrated.contractId && !(await getContractById(hydrated.contractId))) {
     throw new Error("Contract not found");
+  }
+  if (hydrated.purchaseContractId && !(await getContractById(hydrated.purchaseContractId))) {
+    throw new Error("Purchase contract not found");
   }
 
   const [supplier, buyer, carrier, vehicleOwner, payer] = await Promise.all([
@@ -630,7 +918,7 @@ async function hydrateWaybillData(data: Partial<InsertWaybill>) {
   ]);
 
   hydrated.supplierName ??= supplier?.shortName ?? supplier?.name ?? undefined;
-  hydrated.loadingAddress ??= preferredAddress(supplier);
+  hydrated.loadingAddress ??= supplier?.loadingAddress ?? preferredAddress(supplier);
   hydrated.buyerName ??= buyer?.shortName ?? buyer?.name ?? undefined;
   hydrated.unloadingAddress ??= preferredAddress(buyer);
   hydrated.carrierName ??= carrier?.shortName ?? carrier?.name ?? undefined;
@@ -667,7 +955,10 @@ export async function syncSpecificationShippedVolume(tx: any, specificationId: n
     .from(waybills)
     .where(
       and(
-        eq(waybills.specificationId, specificationId),
+        or(
+          eq(waybills.specificationId, specificationId),
+          eq(waybills.purchaseSpecificationId, specificationId)
+        ),
         eq(waybills.status, "delivered"),
         isNull(waybills.deletedAt)
       )
@@ -684,7 +975,7 @@ export async function createWaybill(data: Omit<InsertWaybill, "number">) {
   if (!db) throw new Error("DB not available");
   const hydrated = await hydrateWaybillData(data);
 
-  return db.transaction(async (tx) => {
+  const createdRow = await db.transaction(async (tx) => {
     const number = await getNextWaybillNumber(tx);
     await tx.insert(waybills).values({ ...hydrated, number });
     const created = await tx
@@ -693,17 +984,30 @@ export async function createWaybill(data: Omit<InsertWaybill, "number">) {
       .where(and(eq(waybills.number, number), isNull(waybills.deletedAt)))
       .limit(1);
 
-    if (created[0]?.status === "delivered" && created[0].specificationId) {
-      await syncSpecificationShippedVolume(tx, created[0].specificationId);
+    if (created[0]?.status === "delivered") {
+      if (created[0].specificationId) {
+        await syncSpecificationShippedVolume(tx, created[0].specificationId);
+      }
+      if (created[0].purchaseSpecificationId) {
+        await syncSpecificationShippedVolume(tx, created[0].purchaseSpecificationId);
+      }
     }
     return created[0];
   });
+
+  if (createdRow?.specificationId) {
+    await syncDealFromWaybills(createdRow.specificationId);
+  }
+
+  return createdRow;
 }
 
 export async function updateWaybill(id: number, data: Partial<InsertWaybill>) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
   const hydrated = await hydrateWaybillData(data);
+
+  const affectedSaleSpecIds = new Set<number>();
 
   await db.transaction(async (tx) => {
     const [existing] = await tx
@@ -718,18 +1022,31 @@ export async function updateWaybill(id: number, data: Partial<InsertWaybill>) {
 
     const oldSpecId = existing.specificationId;
     const newSpecId = hydrated.specificationId !== undefined ? hydrated.specificationId : oldSpecId;
+    const oldPurchaseSpecId = existing.purchaseSpecificationId;
+    const newPurchaseSpecId =
+      hydrated.purchaseSpecificationId !== undefined ? hydrated.purchaseSpecificationId : oldPurchaseSpecId;
+
+    if (oldSpecId) affectedSaleSpecIds.add(oldSpecId);
+    if (newSpecId) affectedSaleSpecIds.add(newSpecId);
+
     const wasDelivered = existing.status === "delivered";
     const isDelivered = hydrated.status !== undefined ? hydrated.status === "delivered" : wasDelivered;
 
     if (wasDelivered || isDelivered) {
-      if (oldSpecId) {
-        await syncSpecificationShippedVolume(tx, oldSpecId);
-      }
-      if (newSpecId && newSpecId !== oldSpecId) {
-        await syncSpecificationShippedVolume(tx, newSpecId);
+      const specsToSync = new Set<number>();
+      if (oldSpecId) specsToSync.add(oldSpecId);
+      if (newSpecId) specsToSync.add(newSpecId);
+      if (oldPurchaseSpecId) specsToSync.add(oldPurchaseSpecId);
+      if (newPurchaseSpecId) specsToSync.add(newPurchaseSpecId);
+      for (const specId of Array.from(specsToSync)) {
+        await syncSpecificationShippedVolume(tx, specId);
       }
     }
   });
+
+  for (const specId of Array.from(affectedSaleSpecIds)) {
+    await syncDealFromWaybills(specId);
+  }
 }
 
 export async function closeWaybill(
@@ -760,7 +1077,14 @@ export async function closeWaybill(
     if (waybill.specificationId) {
       await syncSpecificationShippedVolume(tx, waybill.specificationId);
     }
+    if (waybill.purchaseSpecificationId) {
+      await syncSpecificationShippedVolume(tx, waybill.purchaseSpecificationId);
+    }
   });
+
+  if (waybill.specificationId) {
+    await syncDealFromWaybills(waybill.specificationId);
+  }
 
   return getWaybillById(id);
 }
@@ -773,10 +1097,18 @@ export async function deleteWaybill(id: number, actor: string) {
   await db.transaction(async (tx) => {
     await tx.update(waybills).set({ deletedAt: new Date() }).where(eq(waybills.id, id));
 
-    if (waybill?.status === "delivered" && waybill.specificationId) {
-      await syncSpecificationShippedVolume(tx, waybill.specificationId);
+    if (waybill?.status === "delivered") {
+      if (waybill.specificationId) {
+        await syncSpecificationShippedVolume(tx, waybill.specificationId);
+      }
+      if (waybill.purchaseSpecificationId) {
+        await syncSpecificationShippedVolume(tx, waybill.purchaseSpecificationId);
+      }
     }
   });
+  if (waybill.specificationId) {
+    await syncDealFromWaybills(waybill.specificationId);
+  }
   await writeRecoveryAudit({ entityType: "waybill", entityId: id, action: "delete", actor, snapshot: waybill });
 }
 
@@ -831,10 +1163,20 @@ export async function restoreDeletedRecord(entityType: RecoverableEntity, id: nu
     }
     if (!record || !("deletedAt" in record) || !record.deletedAt) throw new Error("Запись не найдена в корзине");
 
-    if (entityType === "waybill" && restoredWaybill?.status === "delivered" && restoredWaybill.specificationId) {
-      await syncSpecificationShippedVolume(tx, restoredWaybill.specificationId);
+    if (entityType === "waybill" && restoredWaybill?.status === "delivered") {
+      if (restoredWaybill.specificationId) {
+        await syncSpecificationShippedVolume(tx, restoredWaybill.specificationId);
+      }
+      if (restoredWaybill.purchaseSpecificationId) {
+        await syncSpecificationShippedVolume(tx, restoredWaybill.purchaseSpecificationId);
+      }
     }
     await writeRecoveryAudit({ entityType, entityId: id, action: "restore", actor, snapshot: record }, tx);
+    return { restoredSaleSpecId: entityType === "waybill" ? restoredWaybill?.specificationId : undefined };
+  }).then(async (res) => {
+    if (res.restoredSaleSpecId) {
+      await syncDealFromWaybills(res.restoredSaleSpecId);
+    }
     return { success: true } as const;
   });
 }

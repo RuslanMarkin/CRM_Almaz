@@ -25,7 +25,7 @@ function createAuthContext(): TrpcContext {
     } as TrpcContext["req"],
     res: {
       clearCookie: () => {},
-    } as TrpcContext["res"],
+    } as unknown as TrpcContext["res"],
   };
 }
 
@@ -38,7 +38,7 @@ function createAnonymousContext(): TrpcContext {
     } as TrpcContext["req"],
     res: {
       clearCookie: () => {},
-    } as TrpcContext["res"],
+    } as unknown as TrpcContext["res"],
   };
 }
 
@@ -69,7 +69,7 @@ describe("auth.logout", () => {
       ...createAuthContext(),
       res: {
         clearCookie: (name: string) => clearedCookies.push(name),
-      } as TrpcContext["res"],
+      } as unknown as TrpcContext["res"],
     };
     const caller = appRouter.createCaller(ctx);
     const result = await caller.auth.logout();
