@@ -30,12 +30,14 @@ import { ScrollText, Plus, Search, Pencil, Trash2, MoreHorizontal, Truck, Zap, A
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Link, useSearch } from "wouter";
+import type { CreatedSpecificationPayload } from "@shared/dealDeskPrefill";
 
 type SpecStatus = "draft" | "active" | "completed" | "cancelled";
 
 export interface SpecificationsProps {
   onOpenDeal?: (dealId: number) => void;
   onCreateWaybillFromSpec?: (specId: number) => void;
+  onSpecificationCreated?: (created: CreatedSpecificationPayload) => void;
 }
 
 interface FormState {
@@ -231,11 +233,31 @@ export default function Specifications(props: SpecificationsProps = {}) {
           }
         }
         utils.specifications.list.invalidate();
+        utils.contracts.list.invalidate();
         utils.dashboard.stats.invalidate();
         setDialogOpen(false);
         setForm(emptyForm);
         setStagedScans([]);
         toast.success("Спецификация создана");
+        if (specId) {
+          const selectedContract = contracts?.find((c) => c.contract.id === contractIdNum)?.contract;
+          props.onSpecificationCreated?.({
+            id: specId,
+            number: form.number.trim(),
+            contractId: contractIdNum,
+            contractNumber: selectedContract?.number,
+            contractKind: selectedContract?.contractKind ?? null,
+            counterpartyId: parseInt(form.counterpartyId),
+            cargoName: form.cargoName.trim() || null,
+            volumeTotal: form.volumeTotal.trim() || null,
+            pricePerUnit: form.pricePerUnit.trim() || null,
+            loadingAddress: form.loadingAddress.trim() || null,
+            unloadingAddress: form.unloadingAddress.trim() || null,
+            startDate: form.startDate || null,
+            endDate: form.endDate || null,
+            notes: form.notes.trim() || null,
+          });
+        }
       } catch (e: any) {
         toast.error(e?.message || "Ошибка при создании спецификации");
       } finally {
