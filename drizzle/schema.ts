@@ -96,9 +96,12 @@ export type InsertContract = typeof contracts.$inferInsert;
 export const deals = mysqlTable("deals", {
   id: int("id").autoincrement().primaryKey(),
   number: varchar("number", { length: 128 }).notNull().unique(),
-  sellerId: int("sellerId").notNull(),
+  saleSpecificationId: int("saleSpecificationId"),
+  sellerId: int("sellerId"),
+  sellerIds: text("sellerIds"),
   buyerId: int("buyerId").notNull(),
   carrierId: int("carrierId"),
+  carrierIds: text("carrierIds"),
   cargoName: varchar("cargoName", { length: 512 }).notNull(),
   cargoGrade: varchar("cargoGrade", { length: 128 }),
   plannedVolume: decimal("plannedVolume", { precision: 10, scale: 3 }),
@@ -208,6 +211,8 @@ export const waybills = mysqlTable("waybills", {
   number: varchar("number", { length: 64 }).notNull().unique(),
   specificationId: int("specificationId"),
   contractId: int("contractId"),
+  purchaseSpecificationId: int("purchaseSpecificationId"),
+  purchaseContractId: int("purchaseContractId"),
 
   // Purchase block (Закупка)
   supplierId: int("supplierId"),
@@ -222,6 +227,10 @@ export const waybills = mysqlTable("waybills", {
   // Carrier block (Перевозчик)
   carrierId: int("carrierId"),
   carrierName: varchar("carrierName", { length: 512 }),
+  carrierTariff: decimal("carrierTariff", { precision: 15, scale: 2 }),
+  printBasisKind: mysqlEnum("printBasisKind", ["sale", "purchase", "carriage"])
+    .default("sale")
+    .notNull(),
   vehicleOwnerId: int("vehicleOwnerId"),
   vehicleOwnerName: varchar("vehicleOwnerName", { length: 512 }),
   payerId: int("payerId"),

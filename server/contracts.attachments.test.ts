@@ -14,7 +14,9 @@ const dbMocks = vi.hoisted(() => ({
   deleteContract: vi.fn(),
   getDeals: vi.fn(),
   getDealById: vi.fn(),
+  getDealByNumber: vi.fn(),
   createDeal: vi.fn(),
+  createDealFromSpecification: vi.fn(),
   updateDeal: vi.fn(),
   deleteDeal: vi.fn(),
   getSpecifications: vi.fn(),
@@ -60,7 +62,7 @@ function createContext(): TrpcContext {
     } as TrpcContext["req"],
     res: {
       clearCookie: () => {},
-    } as TrpcContext["res"],
+    } as unknown as TrpcContext["res"],
   };
 }
 
@@ -169,6 +171,79 @@ describe("deals API", () => {
     })).rejects.toThrow("продавец");
 
     expect(dbMocks.createDeal).not.toHaveBeenCalled();
+  });
+
+  it("rejects deal creation if number already exists with friendly message", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.getDealByNumber.mockResolvedValueOnce({ id: 1, number: "СД-2026/537" });
+
+    await expect(caller.deals.create({
+      number: "СД-2026/537",
+      sellerId: 11,
+      buyerId: 12,
+      cargoName: "Пшеница",
+      status: "planning",
+      currency: "RUB",
+    })).rejects.toThrow("Сделка с номером «СД-2026/537» уже существует");
+
+    expect(dbMocks.createDeal).not.toHaveBeenCalled();
+  });
+
+  it("supports multiple carrierIds in deal creation", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.getDealByNumber.mockResolvedValueOnce(undefined);
+    dbMocks.getCounterpartyById
+      .mockResolvedValueOnce({ id: 11, businessRole: "seller" })
+      .mockResolvedValueOnce({ id: 12, businessRole: "buyer" })
+      .mockResolvedValueOnce({ id: 21, businessRole: "carrier" })
+      .mockResolvedValueOnce({ id: 22, businessRole: "carrier" });
+    dbMocks.createDeal.mockResolvedValueOnce({ id: 9, number: "СД-0010" });
+
+    await caller.deals.create({
+      number: "СД-0010",
+      sellerId: 11,
+      buyerId: 12,
+      carrierId: 21,
+      carrierIds: [21, 22],
+      cargoName: "Ячмень",
+      status: "planning",
+      currency: "RUB",
+    });
+
+    expect(dbMocks.createDeal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        number: "СД-0010",
+        carrierId: 21,
+        carrierIds: "[21,22]",
+      })
+    );
+  });
+
+  it("creates a deal from a sale specification", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.createDealFromSpecification.mockResolvedValueOnce({
+      id: 15,
+      number: "СД-2026/05",
+      saleSpecificationId: 500,
+      buyerId: 12,
+      sellerId: null,
+    });
+
+    const created = await caller.deals.createFromSpecification({ specificationId: 500 });
+
+    expect(dbMocks.createDealFromSpecification).toHaveBeenCalledWith(500, undefined);
+    expect(created).toMatchObject({ id: 15, saleSpecificationId: 500, sellerId: null });
+  });
+
+  it("maps duplicate/invalid specification errors when creating deal from spec", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.createDealFromSpecification.mockRejectedValueOnce(
+      new Error("По этой спецификации уже создана сделка № СД-2026/05")
+    );
+
+    await expect(
+      caller.deals.createFromSpecification({ specificationId: 500 })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 });
 
@@ -423,5 +498,93 @@ describe("waybill formation validation", () => {
       closedAt: new Date("2026-08-03T00:00:00.000Z"),
       closureNotes: "Принято без замечаний",
     });
+  });
+
+  it("rejects creating a waybill when specificationId is not a sale specification", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.getSpecificationById.mockResolvedValueOnce({
+      specification: { id: 10, contractId: 1 },
+      contract: { id: 1, contractKind: "purchase" },
+    });
+
+    await expect(
+      caller.waybills.create({
+        specificationId: 10,
+        purchaseSpecificationId: 20,
+        carrierName: "Перевозчик",
+        cargoName: "Пшеница",
+        currency: "RUB",
+        status: "draft",
+      })
+    ).rejects.toThrow(/продажной спецификации/);
+
+    expect(dbMocks.createWaybill).not.toHaveBeenCalled();
+  });
+
+  it("rejects creating a waybill when purchaseSpecificationId is not a purchase specification", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.getSpecificationById
+      .mockResolvedValueOnce({
+        specification: { id: 10, contractId: 1 },
+        contract: { id: 1, contractKind: "sale" },
+      })
+      .mockResolvedValueOnce({
+        specification: { id: 20, contractId: 2 },
+        contract: { id: 2, contractKind: "sale" },
+      });
+
+    await expect(
+      caller.waybills.create({
+        specificationId: 10,
+        purchaseSpecificationId: 20,
+        carrierName: "Перевозчик",
+        cargoName: "Пшеница",
+        currency: "RUB",
+        status: "draft",
+      })
+    ).rejects.toThrow(/договору закупки/);
+
+    expect(dbMocks.createWaybill).not.toHaveBeenCalled();
+  });
+
+  it("creates a waybill stitching sale spec, purchase spec, and carrierTariff", async () => {
+    const caller = appRouter.createCaller(createContext());
+    dbMocks.getSpecificationById
+      .mockResolvedValueOnce({
+        specification: { id: 10, contractId: 1 },
+        contract: { id: 1, contractKind: "sale" },
+      })
+      .mockResolvedValueOnce({
+        specification: { id: 20, contractId: 2 },
+        contract: { id: 2, contractKind: "purchase" },
+      });
+    dbMocks.createWaybill.mockResolvedValueOnce({
+      id: 99,
+      number: "2026-099",
+      specificationId: 10,
+      purchaseSpecificationId: 20,
+      carrierTariff: "1550.00",
+    });
+
+    const result = await caller.waybills.create({
+      specificationId: 10,
+      purchaseSpecificationId: 20,
+      carrierName: "ООО Перевозчик",
+      carrierTariff: "1550",
+      printBasisKind: "sale",
+      cargoName: "Пшеница 3 класс",
+      currency: "RUB",
+      status: "draft",
+    });
+
+    expect(dbMocks.createWaybill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        specificationId: 10,
+        purchaseSpecificationId: 20,
+        carrierTariff: "1550",
+        printBasisKind: "sale",
+      })
+    );
+    expect(result).toMatchObject({ id: 99, specificationId: 10, purchaseSpecificationId: 20 });
   });
 });

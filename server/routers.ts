@@ -20,7 +20,9 @@ import {
   deleteContract,
   getDeals,
   getDealById,
+  getDealByNumber,
   createDeal,
+  createDealFromSpecification,
   updateDeal,
   deleteDeal,
   getSpecifications,
@@ -141,9 +143,12 @@ const specificationInput = z.object({
 
 const dealInput = z.object({
   number: z.string().trim().min(1),
-  sellerId: z.number().int().positive(),
+  saleSpecificationId: z.number().int().positive().nullable().optional(),
+  sellerId: z.number().int().positive().nullable().optional(),
+  sellerIds: z.array(z.number().int().positive()).optional(),
   buyerId: z.number().int().positive(),
   carrierId: z.number().int().positive().nullable().optional(),
+  carrierIds: z.array(z.number().int().positive()).optional(),
   cargoName: z.string().trim().min(1),
   cargoGrade: z.string().optional(),
   plannedVolume: z.string().optional(),
@@ -159,6 +164,8 @@ const dealInput = z.object({
 const waybillInput = z.object({
   specificationId: z.number().int().positive().optional(),
   contractId: z.number().int().positive().optional(),
+  purchaseSpecificationId: z.number().int().positive().nullable().optional(),
+  purchaseContractId: z.number().int().positive().nullable().optional(),
   supplierId: z.number().int().positive().optional(),
   supplierName: z.string().optional(),
   loadingAddress: z.string().optional(),
@@ -167,6 +174,8 @@ const waybillInput = z.object({
   unloadingAddress: z.string().optional(),
   carrierId: z.number().int().positive().optional(),
   carrierName: z.string().optional(),
+  carrierTariff: z.string().optional(),
+  printBasisKind: z.enum(["sale", "purchase", "carriage"]).optional(),
   vehicleOwnerId: z.number().int().positive().optional(),
   vehicleOwnerName: z.string().optional(),
   payerId: z.number().int().positive().optional(),
@@ -197,9 +206,8 @@ const waybillInput = z.object({
 });
 
 const waybillCreateInput = waybillInput.extend({
-  contractId: z.number().int().positive(),
-  supplierName: z.string().trim().min(1),
-  buyerName: z.string().trim().min(1),
+  specificationId: z.number().int().positive("ТТН можно создать только из продажной спецификации"),
+  purchaseSpecificationId: z.number().int().positive("Выберите закупочную спецификацию (СХТП)"),
   carrierName: z.string().trim().min(1),
   cargoName: z.string().trim().min(1),
 });
@@ -279,11 +287,33 @@ async function assertCounterpartyMatchesContractKind(
   }
 }
 
-async function assertDealParties(input: Pick<z.infer<typeof dealInput>, "sellerId" | "buyerId" | "carrierId">) {
+async function assertDealParties(input: {
+  sellerId?: number | null;
+  sellerIds?: number[] | null;
+  buyerId: number;
+  carrierId?: number | null;
+  carrierIds?: number[] | null;
+}) {
+  const allSellerIds = new Set<number>();
+  if (input.sellerId) allSellerIds.add(input.sellerId);
+  if (input.sellerIds) {
+    for (const sid of input.sellerIds) {
+      if (sid) allSellerIds.add(sid);
+    }
+  }
+
+  const allCarrierIds = new Set<number>();
+  if (input.carrierId) allCarrierIds.add(input.carrierId);
+  if (input.carrierIds) {
+    for (const cid of input.carrierIds) {
+      if (cid) allCarrierIds.add(cid);
+    }
+  }
+
   const parties = [
-    { id: input.sellerId, role: "seller" as const, label: "продавец" },
+    ...Array.from(allSellerIds).map((id) => ({ id, role: "seller" as const, label: "продавец" })),
     { id: input.buyerId, role: "buyer" as const, label: "покупатель" },
-    ...(input.carrierId ? [{ id: input.carrierId, role: "carrier" as const, label: "перевозчик" }] : []),
+    ...Array.from(allCarrierIds).map((id) => ({ id, role: "carrier" as const, label: "перевозчик" })),
   ];
 
   for (const party of parties) {
@@ -484,11 +514,44 @@ export const appRouter = router({
       .input(z.object({ id: z.number().int().positive() }))
       .query(({ input }) => getDealById(input.id)),
 
+    createFromSpecification: publicProcedure
+      .input(
+        z.object({
+          specificationId: z.number().int().positive(),
+          number: z.string().trim().optional(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return await createDealFromSpecification(input.specificationId, input.number);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "Не удалось сформировать сделку";
+          const code = msg.includes("не найдена")
+            ? "NOT_FOUND"
+            : msg.includes("уже создана") || msg.includes("уже существует")
+              ? "CONFLICT"
+              : "BAD_REQUEST";
+          throw new TRPCError({ code, message: msg });
+        }
+      }),
+
     create: publicProcedure
       .input(dealInput)
       .mutation(async ({ input }) => {
+        const existing = await getDealByNumber(input.number);
+        if (existing) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: `Сделка с номером «${input.number}» уже существует. Пожалуйста, укажите другой номер.`,
+          });
+        }
         await assertDealParties(input);
-        return createDeal(input);
+        const dataToSave = {
+          ...input,
+          sellerIds: input.sellerIds ? JSON.stringify(input.sellerIds) : undefined,
+          carrierIds: input.carrierIds ? JSON.stringify(input.carrierIds) : undefined,
+        };
+        return createDeal(dataToSave as any);
       }),
 
     update: publicProcedure
@@ -496,14 +559,36 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         const existing = await getDealById(input.id);
         if (!existing) throw new TRPCError({ code: "NOT_FOUND", message: "Сделка не найдена" });
-        if (input.data.sellerId || input.data.buyerId || input.data.carrierId !== undefined) {
+        if (input.data.number && input.data.number !== existing.number) {
+          const duplicate = await getDealByNumber(input.data.number);
+          if (duplicate && duplicate.id !== input.id) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: `Сделка с номером «${input.data.number}» уже существует. Пожалуйста, укажите другой номер.`,
+            });
+          }
+        }
+        if (
+          input.data.sellerId !== undefined ||
+          input.data.sellerIds !== undefined ||
+          input.data.buyerId ||
+          input.data.carrierId !== undefined ||
+          input.data.carrierIds !== undefined
+        ) {
           await assertDealParties({
-            sellerId: input.data.sellerId ?? existing.sellerId,
+            sellerId: input.data.sellerId !== undefined ? input.data.sellerId : existing.sellerId,
+            sellerIds: input.data.sellerIds,
             buyerId: input.data.buyerId ?? existing.buyerId,
             carrierId: input.data.carrierId ?? existing.carrierId ?? undefined,
+            carrierIds: input.data.carrierIds,
           });
         }
-        return updateDeal(input.id, input.data);
+        const dataToUpdate = {
+          ...input.data,
+          sellerIds: input.data.sellerIds !== undefined ? JSON.stringify(input.data.sellerIds) : undefined,
+          carrierIds: input.data.carrierIds !== undefined ? JSON.stringify(input.data.carrierIds) : undefined,
+        };
+        return updateDeal(input.id, dataToUpdate as any);
       }),
 
     delete: publicProcedure
@@ -607,6 +692,7 @@ export const appRouter = router({
             search: z.string().optional(),
             status: z.string().optional(),
             specificationId: z.number().optional(),
+            purchaseSpecificationId: z.number().optional(),
             counterpartyId: z.number().optional(),
           })
           .optional()
@@ -627,9 +713,29 @@ export const appRouter = router({
 
     create: publicProcedure
       .input(waybillCreateInput)
-      .mutation(({ input }) => {
+      .mutation(async ({ input }) => {
         if (input.status === "delivered") {
           throw new TRPCError({ code: "BAD_REQUEST", message: "Закройте ТТН через форму фактической доставки" });
+        }
+        const saleSpec = await getSpecificationById(input.specificationId);
+        if (!saleSpec) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Продажная спецификация не найдена" });
+        }
+        if (saleSpec.contract?.contractKind !== "sale") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "ТТН можно сформировать только из продажной спецификации (договор реализации)",
+          });
+        }
+        const purchaseSpec = await getSpecificationById(input.purchaseSpecificationId);
+        if (!purchaseSpec) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Закупочная спецификация не найдена" });
+        }
+        if (purchaseSpec.contract?.contractKind !== "purchase") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "В качестве закупочной выберите спецификацию к договору закупки (с СХТП)",
+          });
         }
         return createWaybill(input);
       }),
@@ -641,8 +747,34 @@ export const appRouter = router({
           throw new TRPCError({ code: "BAD_REQUEST", message: "Закройте ТТН через форму фактической доставки" });
         }
         const existing = await getWaybillById(input.id);
-        if (existing?.status === "delivered" && (input.data.status !== undefined || input.data.specificationId !== undefined)) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Закрытую ТТН нельзя перевести в другой статус или переназначить спецификацию" });
+        if (
+          existing?.status === "delivered" &&
+          (input.data.status !== undefined ||
+            input.data.specificationId !== undefined ||
+            input.data.purchaseSpecificationId !== undefined)
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Закрытую ТТН нельзя перевести в другой статус или переназначить спецификацию",
+          });
+        }
+        if (input.data.specificationId) {
+          const saleSpec = await getSpecificationById(input.data.specificationId);
+          if (!saleSpec || saleSpec.contract?.contractKind !== "sale") {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "В качестве основы ТТН выберите продажную спецификацию",
+            });
+          }
+        }
+        if (input.data.purchaseSpecificationId) {
+          const purchaseSpec = await getSpecificationById(input.data.purchaseSpecificationId);
+          if (!purchaseSpec || purchaseSpec.contract?.contractKind !== "purchase") {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "В качестве закупочной выберите спецификацию к договору закупки (с СХТП)",
+            });
+          }
         }
         return updateWaybill(input.id, input.data);
       }),

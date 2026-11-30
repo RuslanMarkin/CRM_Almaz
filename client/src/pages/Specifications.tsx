@@ -26,12 +26,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
-import { ScrollText, Plus, Search, Pencil, Trash2, MoreHorizontal, TrendingUp } from "lucide-react";
+import { ScrollText, Plus, Search, Pencil, Trash2, MoreHorizontal, Truck, Zap, ArrowLeftRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Link, useSearch } from "wouter";
 
 type SpecStatus = "draft" | "active" | "completed" | "cancelled";
+
+export interface SpecificationsProps {
+  onOpenDeal?: (dealId: number) => void;
+  onCreateWaybillFromSpec?: (specId: number) => void;
+}
 
 interface FormState {
   number: string;
@@ -71,7 +76,7 @@ const emptyForm: FormState = {
   vatRate: "10",
 };
 
-export default function Specifications() {
+export default function Specifications(props: SpecificationsProps = {}) {
   const searchStr = useSearch();
   const params = new URLSearchParams(searchStr);
 
@@ -95,6 +100,20 @@ export default function Specifications() {
 
   const { data: contracts } = trpc.contracts.list.useQuery({});
   const { data: counterparties } = trpc.counterparties.list.useQuery({});
+  const { data: deals } = trpc.deals.list.useQuery({});
+
+  const createDealFromSpecMutation = trpc.deals.createFromSpecification.useMutation({
+    onSuccess: (created) => {
+      utils.deals.list.invalidate();
+      utils.specifications.list.invalidate();
+      utils.dashboard.stats.invalidate();
+      toast.success(created?.number ? `Сделка № ${created.number} создана из спецификации` : "Сделка создана из спецификации");
+      if (created?.id) {
+        props.onOpenDeal?.(created.id);
+      }
+    },
+    onError: (e) => toast.error(e.message),
+  });
 
   const createMutation = trpc.specifications.create.useMutation({
     onError: (e) => toast.error(e.message),
@@ -105,6 +124,7 @@ export default function Specifications() {
   const updateMutation = trpc.specifications.update.useMutation({
     onSuccess: () => {
       utils.specifications.list.invalidate();
+      utils.deals.list.invalidate();
       setDialogOpen(false);
       setEditId(null);
       toast.success("Спецификация обновлена");
@@ -115,6 +135,7 @@ export default function Specifications() {
   const updateStatusMutation = trpc.specifications.updateStatus.useMutation({
     onSuccess: () => {
       utils.specifications.list.invalidate();
+      utils.deals.list.invalidate();
       toast.success("Статус обновлён");
     },
     onError: (e) => toast.error(e.message),
@@ -315,6 +336,7 @@ export default function Specifications() {
                 <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide hidden lg:table-cell">Груз</th>
                 <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide hidden xl:table-cell">Объём (отгружено / остаток)</th>
                 <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">Статус</th>
+                <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">Сделка и ТТН</th>
                 <th className="px-4 py-3 w-10"></th>
               </tr>
             </thead>
@@ -323,6 +345,12 @@ export default function Specifications() {
                 const spec = row.specification;
                 const cp = row.counterparty;
                 const contract = row.contract;
+                const contractKind = contract?.contractKind ?? contracts?.find((c) => c.contract.id === spec.contractId)?.contract.contractKind;
+                const isSale = contractKind === "sale";
+                const isPurchase = contractKind === "purchase";
+                const linkedDeal = isSale
+                  ? deals?.find((d) => d.id === spec.dealId || d.saleSpecificationId === spec.id)
+                  : undefined;
                 const statusInfo = SPEC_STATUSES[spec.status as keyof typeof SPEC_STATUSES];
                 const shipped = parseFloat(spec.volumeShipped ?? "0");
                 const total = parseFloat(spec.volumeTotal ?? "0");
@@ -332,11 +360,23 @@ export default function Specifications() {
                   <tr key={spec.id} className="hover:bg-muted/20 transition-colors group">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 bg-amber-100 rounded-lg flex items-center justify-center flex-shrink-0">
-                          <ScrollText className="w-3.5 h-3.5 text-amber-600" />
+                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 ${isSale ? "bg-emerald-100" : "bg-amber-100"}`}>
+                          <ScrollText className={`w-3.5 h-3.5 ${isSale ? "text-emerald-700" : "text-amber-600"}`} />
                         </div>
                         <div>
-                          <p className="text-sm font-medium text-foreground">{spec.number}</p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-medium text-foreground">{spec.number}</p>
+                            {isSale && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                Продажная (экспортер)
+                              </span>
+                            )}
+                            {isPurchase && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                Закупочная (СХТП)
+                              </span>
+                            )}
+                          </div>
                           {contract && (
                             <p className="text-xs text-muted-foreground">Дог. {contract.number}</p>
                           )}
@@ -413,6 +453,61 @@ export default function Specifications() {
                           ))}
                         </DropdownMenuContent>
                       </DropdownMenu>
+                    </td>
+                    <td className="px-4 py-3">
+                      {isSale ? (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {linkedDeal ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs gap-1"
+                              onClick={() => {
+                                if (props.onOpenDeal) {
+                                  props.onOpenDeal(linkedDeal.id);
+                                } else {
+                                  window.location.href = "/deals";
+                                }
+                              }}
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                              Сделка № {linkedDeal.number}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 text-xs gap-1"
+                              disabled={createDealFromSpecMutation.isPending}
+                              onClick={() => createDealFromSpecMutation.mutate({ specificationId: spec.id })}
+                            >
+                              <Zap className="w-3 h-3" />
+                              Создать сделку
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="h-7 text-xs gap-1"
+                            onClick={() => {
+                              if (props.onCreateWaybillFromSpec) {
+                                props.onCreateWaybillFromSpec(spec.id);
+                              } else {
+                                window.location.href = `/ttn?specificationId=${spec.id}&create=1`;
+                              }
+                            }}
+                          >
+                            <Truck className="w-3 h-3" />
+                            + ТТН
+                          </Button>
+                        </div>
+                      ) : isPurchase ? (
+                        <span className="text-[11px] text-muted-foreground">Привязывается к сделке через ТТН</span>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">—</span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <DropdownMenu>

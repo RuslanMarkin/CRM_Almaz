@@ -10,7 +10,6 @@ import { lookupBankByBik } from "../bankLookupService";
 import { lookupPartyByInn } from "../partyLookupService";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic } from "./static";
@@ -63,17 +62,16 @@ async function startServer() {
   const app = express();
   const server = createServer(app);
   app.set("trust proxy", 1);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Configure body parser with appropriate size limit for file uploads (up to 15MB file in base64 is ~20MB)
+  app.use(express.json({ limit: "25mb" }));
+  app.use(express.urlencoded({ limit: "25mb", extended: true }));
   app.get("/api/health", (_req, res) => {
     res.status(200).json({ ok: true });
   });
   app.use(
-    ["/api/attachments", "/api/waybills", "/api/contracts", "/manus-storage"],
+    ["/api/attachments", "/api/waybills", "/api/contracts"],
     requireAuthenticatedRequest,
   );
-  registerStorageProxy(app);
   app.get("/api/attachments/:id/file", async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -87,27 +85,40 @@ async function startServer() {
         return;
       }
 
-      const isInline = req.query.inline === "1" || req.query.view === "1";
-      const dispositionType = isInline ? "inline" : "attachment";
+      const isInlineRequested = req.query.inline === "1" || req.query.view === "1";
+      const SAFE_INLINE_MIME_TYPES = new Set([
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/gif",
+      ]);
+      const isSafeInline =
+        isInlineRequested &&
+        attachment.contentType &&
+        SAFE_INLINE_MIME_TYPES.has(attachment.contentType.toLowerCase());
+      const dispositionType = isSafeInline ? "inline" : "attachment";
       const encodedFileName = encodeURIComponent(attachment.fileName || "document");
 
       res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader(
         "Content-Disposition",
         `${dispositionType}; filename*=UTF-8''${encodedFileName}`
       );
       if (attachment.contentType) {
-        res.setHeader("Content-Type", attachment.contentType);
+        res.setHeader("Content-Type", isSafeInline ? attachment.contentType : "application/octet-stream");
       }
 
       if (attachment.storageKey) {
         try {
-          const stream = await getAttachmentStream(attachment.storageKey);
-          stream.pipe(res);
+          const downloadUrl = await getAttachmentDownloadUrl(attachment.storageKey);
+          res.redirect(302, downloadUrl);
           return;
         } catch (s3Error) {
-          console.warn("Direct stream from S3 failed, falling back to presigned URL:", s3Error);
-          res.redirect(302, await getAttachmentDownloadUrl(attachment.storageKey));
+          console.warn("Direct presigned redirect failed, attempting fallback stream:", s3Error);
+          const stream = await getAttachmentStream(attachment.storageKey);
+          stream.pipe(res);
           return;
         }
       }
@@ -176,7 +187,7 @@ async function startServer() {
       }
 
       const filename = `TTN-${safeDownloadName(details.waybill.number)}.xlsx`;
-      const xlsx = generateWaybillXlsx(details);
+      const xlsx = await generateWaybillXlsx(details);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
       res.setHeader("Cache-Control", "no-store");

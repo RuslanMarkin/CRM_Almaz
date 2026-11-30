@@ -35,10 +35,15 @@ function getS3Client() {
 }
 
 export function decodeDataUrl(dataUrl: string): Buffer {
-  const match = dataUrl.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=\r\n]+)$/);
-  if (!match) throw new Error("Invalid file data");
+  if (!dataUrl || !dataUrl.startsWith("data:")) throw new Error("Invalid file data");
+  const commaIndex = dataUrl.indexOf(",");
+  if (commaIndex === -1) throw new Error("Invalid file data");
 
-  const data = Buffer.from(match[2], "base64");
+  const meta = dataUrl.slice(5, commaIndex);
+  if (!meta.includes(";base64")) throw new Error("Invalid file data");
+
+  const base64Str = dataUrl.slice(commaIndex + 1);
+  const data = Buffer.from(base64Str, "base64");
   if (data.length === 0 || data.length > MAX_ATTACHMENT_SIZE) {
     throw new Error("Attachment size must be between 1 byte and 15 MB");
   }
