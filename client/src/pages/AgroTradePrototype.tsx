@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Calculator, LogOut, Plus, Truck } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { DealDeskModal, type DealDeskSubmission } from "@/components/DealDeskModal";
+import { findExistingCounterpartyMatch, inferCounterpartyTypeFromName } from "@shared/counterpartyMatcher";
 import { AddContractSpecificationModal, type ContractRef, type SpecEditingData } from "@/components/AddContractSpecificationModal";
 import { useBankLookup } from "@/hooks/useBankLookup";
 import { usePartyLookup, type PartyLookupResult } from "@/hooks/usePartyLookup";
@@ -213,6 +214,13 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   const [dealDeskOpen, setDealDeskOpen] = useState(false);
   const [dealDeskInitial, setDealDeskInitial] = useState<any>(undefined);
   const [dealDeskSaving, setDealDeskSaving] = useState(false);
+  const [dealDeskCounterpartyTarget, setDealDeskCounterpartyTarget] = useState<CounterpartyRole | null>(null);
+  const [recentlyCreatedForDealDesk, setRecentlyCreatedForDealDesk] = useState<{
+    id: number;
+    role: CounterpartyRole;
+    loadingAddress?: string | null;
+    actualAddress?: string | null;
+  } | null>(null);
   const [editingDealId, setEditingDealId] = useState<number | null>(null);
   const [pendingWaybillSpecId, setPendingWaybillSpecId] = useState<number | null>(null);
   const [counterpartyForm, setCounterpartyForm] = useState<CounterpartyFormState>(emptyCounterpartyForm);
@@ -226,6 +234,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   const { data: counterparties = [], isLoading: counterpartiesLoading } = trpc.counterparties.list.useQuery();
   const { data: organizationProfile } = trpc.organization.get.useQuery();
 
+  const createCounterpartyForDeal = trpc.counterparties.create.useMutation();
   const createContractMutation = trpc.contracts.create.useMutation();
   const createSpecificationMutation = trpc.specifications.create.useMutation();
 
@@ -656,16 +665,86 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   async function handleDealDeskSubmit(params: DealDeskSubmission) {
     setDealDeskSaving(true);
     try {
-      const allCarrierIds = params.deal.carrierIds?.length
+      const normalizedDealNumber = params.deal.number.trim();
+      const duplicateDeal = dealRecords.find(
+        (d) => d.number === normalizedDealNumber && d.id !== editingDealId,
+      );
+      if (duplicateDeal) {
+        toast.error(`Сделка с номером «${normalizedDealNumber}» уже существует. Пожалуйста, укажите другой номер.`);
+        return;
+      }
+
+      const createdCounterparties: typeof counterparties = [];
+      const resolveCounterpartyId = async (
+        role: CounterpartyRole,
+        existingId: number | null,
+        manualDraft?: { name: string; vatType: "with_vat" | "without_vat" } | null,
+        addressHint?: string,
+      ): Promise<number | null> => {
+        if (existingId && existingId > 0) return existingId;
+        const trimmed = manualDraft?.name.trim();
+        if (!trimmed) return null;
+
+        const existingMatch = findExistingCounterpartyMatch(
+          [...counterparties, ...createdCounterparties],
+          role,
+          trimmed,
+        );
+        if (existingMatch) return existingMatch.id;
+
+        const created = await createCounterpartyForDeal.mutateAsync({
+          name: trimmed,
+          shortName: trimmed,
+          type: inferCounterpartyTypeFromName(trimmed),
+          businessRole: role,
+          vatType: manualDraft?.vatType ?? "with_vat",
+          status: "normal",
+          ...(role === "seller" && addressHint ? { loadingAddress: addressHint } : {}),
+          ...(role === "buyer" && addressHint ? { actualAddress: addressHint } : {}),
+        });
+        if (!created?.id) {
+          throw new Error(`Не удалось создать контрагента «${trimmed}»`);
+        }
+        createdCounterparties.push(created);
+        return created.id;
+      };
+
+      const resolvedSellerId = await resolveCounterpartyId(
+        "seller",
+        params.deal.sellerId,
+        params.manualSeller,
+        params.loadingAddress.trim() || undefined,
+      );
+      const resolvedBuyerId = await resolveCounterpartyId(
+        "buyer",
+        params.deal.buyerId,
+        params.manualBuyer,
+        params.unloadingAddress.trim() || undefined,
+      );
+
+      if (!resolvedSellerId) {
+        throw new Error("Выберите или введите продавца (поставщика)");
+      }
+      if (!resolvedBuyerId) {
+        throw new Error("Выберите или введите покупателя (экспортёра/завод)");
+      }
+
+      const baseCarrierIds = params.deal.carrierIds?.length
         ? params.deal.carrierIds
         : params.deal.carrierId
           ? [params.deal.carrierId]
           : [];
+      const manualCarrierIds: number[] = [];
+      for (const mc of params.manualCarriers || []) {
+        const cid = await resolveCounterpartyId("carrier", null, mc);
+        if (cid) manualCarrierIds.push(cid);
+      }
+      const allCarrierIds = Array.from(new Set([...baseCarrierIds, ...manualCarrierIds]));
 
       const dealData = {
-        number: params.deal.number,
-        sellerId: params.deal.sellerId,
-        buyerId: params.deal.buyerId,
+        number: normalizedDealNumber,
+        sellerId: resolvedSellerId,
+        buyerId: resolvedBuyerId,
         carrierId: allCarrierIds[0] ?? null,
         carrierIds: allCarrierIds,
         cargoName: params.deal.cargoName,
@@ -689,6 +768,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
       const dealId = saved.id;
       const specIdsToLink = [...(params.specificationIds || [])];
+      const knownCounterparties = [...counterparties, ...createdCounterparties];
 
       // Auto-generate contracts and specifications if requested for new deal
       if (params.autoGenerateDocuments && !editingDealId) {
@@ -700,8 +780,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         try {
           // A. Purchase Contract & Specification
           const pContract = await createContractMutation.mutateAsync({
-            number: `ДЗ-${params.deal.number}`,
-            counterpartyId: params.deal.sellerId,
+            number: `ДЗ-${normalizedDealNumber}`,
+            counterpartyId: resolvedSellerId,
             contractKind: "purchase",
             type: "framework",
             subject: `Поставка зерна: ${params.deal.cargoName}`,
@@ -711,9 +791,9 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
           if (pContract?.contract?.id) {
             const pSpec = await createSpecificationMutation.mutateAsync({
-              number: `СПЗ-${params.deal.number}`,
+              number: `СПЗ-${normalizedDealNumber}`,
               contractId: pContract.contract.id,
-              counterpartyId: params.deal.sellerId,
+              counterpartyId: resolvedSellerId,
               cargoName: params.deal.cargoName,
               volumeTotal: params.deal.plannedVolume,
               pricePerUnit: params.deal.purchasePrice,
@@ -728,8 +808,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
           // B. Sale Contract & Specification
           const sContract = await createContractMutation.mutateAsync({
-            number: `ДП-${params.deal.number}`,
-            counterpartyId: params.deal.buyerId,
+            number: `ДП-${normalizedDealNumber}`,
+            counterpartyId: resolvedBuyerId,
             contractKind: "sale",
             type: "framework",
             subject: `Реализация зерна: ${params.deal.cargoName}`,
@@ -739,9 +819,9 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
           if (sContract?.contract?.id) {
             const sSpec = await createSpecificationMutation.mutateAsync({
-              number: `СПП-${params.deal.number}`,
+              number: `СПП-${normalizedDealNumber}`,
               contractId: sContract.contract.id,
-              counterpartyId: params.deal.buyerId,
+              counterpartyId: resolvedBuyerId,
               cargoName: params.deal.cargoName,
               volumeTotal: params.deal.plannedVolume,
               pricePerUnit: params.deal.salePrice,
@@ -757,11 +837,11 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
           // C. Carriage Contracts (for all assigned carriers)
           for (let i = 0; i < allCarrierIds.length; i++) {
             const cId = allCarrierIds[i];
-            const carrierCounterparty = counterparties.find((c) => c.id === cId);
+            const carrierCounterparty = knownCounterparties.find((c) => c.id === cId);
             const suffix = allCarrierIds.length > 1 ? `/${i + 1}` : "";
             const carrierNameTag = carrierCounterparty?.shortName ? ` (${carrierCounterparty.shortName})` : "";
             await createContractMutation.mutateAsync({
-              number: `ДЛ-${params.deal.number}${suffix}`,
+              number: `ДЛ-${normalizedDealNumber}${suffix}`,
               counterpartyId: cId,
               contractKind: "carriage",
               type: "service",
@@ -782,6 +862,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       }
 
       await Promise.all([
+        utils.counterparties.list.invalidate(),
         utils.deals.list.invalidate(),
         utils.contracts.list.invalidate(),
         utils.specifications.list.invalidate(),
@@ -790,8 +871,12 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
       setDealDeskOpen(false);
       setEditingDealId(null);
+      setDealDeskCounterpartyTarget(null);
       setSelectedDealId(dealId);
-      toast.success(editingDealId ? "Сделка обновлена" : "Сделка запущена! Документы сформированы.");
+      const createdNote = createdCounterparties.length > 0
+        ? ` (добавлено новых контрагентов: ${createdCounterparties.length})`
+        : "";
+      toast.success((editingDealId ? "Сделка обновлена" : "Сделка запущена! Документы сформированы.") + createdNote);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Не удалось сохранить сделку");
     } finally {
@@ -854,6 +939,27 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     }
     if (editingCounterpartyId) {
       updateCounterparty.mutate({ id: editingCounterpartyId, data: counterpartyForm });
+    } else if (dealDeskCounterpartyTarget && dealDeskOpen) {
+      const targetRole = dealDeskCounterpartyTarget;
+      createCounterpartyForDeal.mutate(counterpartyForm, {
+        onSuccess: (counterparty) => {
+          utils.counterparties.list.invalidate();
+          utils.dashboard.stats.invalidate();
+          setCounterpartyFormOpen(false);
+          setCounterpartyForm(emptyCounterpartyForm);
+          setDealDeskCounterpartyTarget(null);
+          if (counterparty?.id) {
+            setRecentlyCreatedForDealDesk({
+              id: counterparty.id,
+              role: (counterparty.businessRole as CounterpartyRole | null) ?? targetRole,
+              loadingAddress: counterparty.loadingAddress,
+              actualAddress: counterparty.actualAddress,
+            });
+          }
+          toast.success("Контрагент добавлен");
+        },
+        onError: (error) => toast.error(error.message),
+      });
     } else {
       createCounterparty.mutate(counterpartyForm);
     }
@@ -2201,6 +2307,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         onClose={() => {
           setDealDeskOpen(false);
           setEditingDealId(null);
+          setDealDeskCounterpartyTarget(null);
         }}
         editingDealId={editingDealId}
         initialDeal={dealDeskInitial}
@@ -2211,12 +2318,15 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         saving={dealDeskSaving}
         onSubmit={handleDealDeskSubmit}
         onOpenCreateCounterparty={(role) => {
+          setDealDeskCounterpartyTarget(role);
           setCounterpartyForm({
             ...emptyCounterpartyForm,
             businessRole: role,
           });
           setCounterpartyFormOpen(true);
         }}
+        recentlyCreatedCounterparty={recentlyCreatedForDealDesk}
+        onConsumeRecentlyCreatedCounterparty={() => setRecentlyCreatedForDealDesk(null)}
       />
 
       <AddContractSpecificationModal
@@ -2236,11 +2346,12 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         <CounterpartyFormModal
           form={counterpartyForm}
           editing={Boolean(editingCounterpartyId)}
-          saving={createCounterparty.isPending || updateCounterparty.isPending}
+          saving={createCounterparty.isPending || createCounterpartyForDeal.isPending || updateCounterparty.isPending}
           onChange={setCounterpartyForm}
           onClose={() => {
             setCounterpartyFormOpen(false);
             setEditingCounterpartyId(null);
+            setDealDeskCounterpartyTarget(null);
           }}
           onSubmit={submitCounterparty}
         />
