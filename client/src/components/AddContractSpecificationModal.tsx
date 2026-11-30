@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { X, Upload, Check, Trash2 } from "lucide-react";
+import type { CreatedSpecificationPayload } from "@shared/dealDeskPrefill";
 
 export interface ContractRef {
   id: number;
@@ -31,6 +32,7 @@ export interface AddContractSpecificationModalProps {
   nextNumber?: string;
   editingSpec?: SpecEditingData | null;
   onSuccess?: () => void;
+  onCreated?: (created: CreatedSpecificationPayload) => void;
 }
 
 const COMMON_CROPS = [
@@ -61,6 +63,7 @@ export function AddContractSpecificationModal({
   nextNumber = "1",
   editingSpec,
   onSuccess,
+  onCreated,
 }: AddContractSpecificationModalProps) {
   const [number, setNumber] = useState("");
   const [cargoName, setCargoName] = useState("");
@@ -138,6 +141,7 @@ export function AddContractSpecificationModal({
 
     try {
       setSubmitting(true);
+      let createdPayload: CreatedSpecificationPayload | null = null;
       if (editingSpec) {
         await updateSpecMutation.mutateAsync({
           id: editingSpec.id,
@@ -192,6 +196,22 @@ export function AddContractSpecificationModal({
           }
         }
         toast.success(`Спецификация № ${trimmedNumber} успешно создана`);
+        if (specId) {
+          createdPayload = {
+            id: specId,
+            number: trimmedNumber,
+            contractId: contract.id,
+            contractNumber: contract.number,
+            contractKind: contract.contractKind ?? null,
+            counterpartyId: contract.counterpartyId,
+            cargoName: cargoName.trim() || null,
+            volumeTotal: volumeTotal.trim(),
+            pricePerUnit: pricePerUnit.trim(),
+            loadingAddress: loadingAddress.trim() || null,
+            unloadingAddress: unloadingAddress.trim() || null,
+            notes: notes.trim() || null,
+          };
+        }
       }
 
       await Promise.all([
@@ -203,6 +223,9 @@ export function AddContractSpecificationModal({
 
       onSuccess?.();
       onClose();
+      if (createdPayload) {
+        onCreated?.(createdPayload);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Произошла ошибка при сохранении";
       toast.error(msg);

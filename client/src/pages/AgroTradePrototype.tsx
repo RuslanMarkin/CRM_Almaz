@@ -8,6 +8,7 @@ import { Calculator, LogOut, Plus, Trash2, Truck } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { DealDeskModal, type DealDeskSubmission } from "@/components/DealDeskModal";
 import { findExistingCounterpartyMatch, inferCounterpartyTypeFromName } from "@shared/counterpartyMatcher";
+import { buildDealDeskInitialFromSpecification, type CreatedSpecificationPayload } from "@shared/dealDeskPrefill";
 import { AddContractSpecificationModal, type ContractRef, type SpecEditingData } from "@/components/AddContractSpecificationModal";
 import { useBankLookup } from "@/hooks/useBankLookup";
 import { usePartyLookup, type PartyLookupResult } from "@/hooks/usePartyLookup";
@@ -670,6 +671,19 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     setDealDeskOpen(true);
   }
 
+  function openDealDeskFromSpecification(created: CreatedSpecificationPayload) {
+    const contract = contractsById.get(created.contractId);
+    const party = counterpartiesById.get(created.counterpartyId);
+    const initial = buildDealDeskInitialFromSpecification(created, {
+      contractNumber: contract?.number,
+      contractKind: contract?.contractKind ?? null,
+      counterparty: party,
+    });
+    setEditingDealId(null);
+    setDealDeskInitial(initial);
+    setDealDeskOpen(true);
+  }
+
   function openEditDeal(dealId: number) {
     const model = dealViewModels.find((item) => item.deal.id === dealId);
     if (!model) return;
@@ -793,6 +807,9 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
       const dealData = {
         number: normalizedDealNumber,
+        ...(!editingDealId && params.sourceSpecification?.contractKind === "sale"
+          ? { saleSpecificationId: params.sourceSpecification.id }
+          : {}),
         sellerId: resolvedSellerId,
         buyerId: resolvedBuyerId,
         carrierId: allCarrierIds[0] ?? null,
@@ -827,66 +844,93 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         const sPrice = Number(params.deal.salePrice) || 0;
         const tPrice = Number(params.carrierTariff) || 0;
 
+        const linkedKinds = new Set<string>();
+        const linkedCarriageCounterpartyIds = new Set<number>();
+        if (params.sourceSpecification?.contractKind) {
+          linkedKinds.add(params.sourceSpecification.contractKind);
+          if (params.sourceSpecification.contractKind === "carriage") {
+            linkedCarriageCounterpartyIds.add(params.sourceSpecification.counterpartyId);
+          }
+        }
+        for (const linkedSpecId of specIdsToLink) {
+          const foundSpec = specifications.find((item) => item.specification.id === linkedSpecId);
+          if (!foundSpec) continue;
+          const kind =
+            foundSpec.contract?.contractKind ??
+            contractsById.get(foundSpec.specification.contractId)?.contractKind;
+          if (kind) {
+            linkedKinds.add(kind);
+            if (kind === "carriage") {
+              linkedCarriageCounterpartyIds.add(foundSpec.specification.counterpartyId);
+            }
+          }
+        }
+
         try {
           // A. Purchase Contract & Specification
-          const pContract = await createContractMutation.mutateAsync({
-            number: `ДЗ-${normalizedDealNumber}`,
-            counterpartyId: resolvedSellerId,
-            contractKind: "purchase",
-            type: "framework",
-            subject: `Поставка зерна: ${params.deal.cargoName}`,
-            amount: vol && pPrice ? String(vol * pPrice) : undefined,
-            status: "active",
-          });
-
-          if (pContract?.contract?.id) {
-            const pSpec = await createSpecificationMutation.mutateAsync({
-              number: `СПЗ-${normalizedDealNumber}`,
-              contractId: pContract.contract.id,
+          if (!linkedKinds.has("purchase")) {
+            const pContract = await createContractMutation.mutateAsync({
+              number: `ДЗ-${normalizedDealNumber}`,
               counterpartyId: resolvedSellerId,
-              cargoName: params.deal.cargoName,
-              volumeTotal: params.deal.plannedVolume,
-              pricePerUnit: params.deal.purchasePrice,
-              loadingAddress: params.loadingAddress || undefined,
-              unloadingAddress: params.unloadingAddress || undefined,
+              contractKind: "purchase",
+              type: "framework",
+              subject: `Поставка зерна: ${params.deal.cargoName}`,
+              amount: vol && pPrice ? String(vol * pPrice) : undefined,
               status: "active",
             });
-            if (pSpec?.specification?.id) {
-              specIdsToLink.push(pSpec.specification.id);
+
+            if (pContract?.contract?.id) {
+              const pSpec = await createSpecificationMutation.mutateAsync({
+                number: `СПЗ-${normalizedDealNumber}`,
+                contractId: pContract.contract.id,
+                counterpartyId: resolvedSellerId,
+                cargoName: params.deal.cargoName,
+                volumeTotal: params.deal.plannedVolume,
+                pricePerUnit: params.deal.purchasePrice,
+                loadingAddress: params.loadingAddress || undefined,
+                unloadingAddress: params.unloadingAddress || undefined,
+                status: "active",
+              });
+              if (pSpec?.specification?.id) {
+                specIdsToLink.push(pSpec.specification.id);
+              }
             }
           }
 
           // B. Sale Contract & Specification
-          const sContract = await createContractMutation.mutateAsync({
-            number: `ДП-${normalizedDealNumber}`,
-            counterpartyId: resolvedBuyerId,
-            contractKind: "sale",
-            type: "framework",
-            subject: `Реализация зерна: ${params.deal.cargoName}`,
-            amount: vol && sPrice ? String(vol * sPrice) : undefined,
-            status: "active",
-          });
-
-          if (sContract?.contract?.id) {
-            const sSpec = await createSpecificationMutation.mutateAsync({
-              number: `СПП-${normalizedDealNumber}`,
-              contractId: sContract.contract.id,
+          if (!linkedKinds.has("sale")) {
+            const sContract = await createContractMutation.mutateAsync({
+              number: `ДП-${normalizedDealNumber}`,
               counterpartyId: resolvedBuyerId,
-              cargoName: params.deal.cargoName,
-              volumeTotal: params.deal.plannedVolume,
-              pricePerUnit: params.deal.salePrice,
-              loadingAddress: params.loadingAddress || undefined,
-              unloadingAddress: params.unloadingAddress || undefined,
+              contractKind: "sale",
+              type: "framework",
+              subject: `Реализация зерна: ${params.deal.cargoName}`,
+              amount: vol && sPrice ? String(vol * sPrice) : undefined,
               status: "active",
             });
-            if (sSpec?.specification?.id) {
-              specIdsToLink.push(sSpec.specification.id);
+
+            if (sContract?.contract?.id) {
+              const sSpec = await createSpecificationMutation.mutateAsync({
+                number: `СПП-${normalizedDealNumber}`,
+                contractId: sContract.contract.id,
+                counterpartyId: resolvedBuyerId,
+                cargoName: params.deal.cargoName,
+                volumeTotal: params.deal.plannedVolume,
+                pricePerUnit: params.deal.salePrice,
+                loadingAddress: params.loadingAddress || undefined,
+                unloadingAddress: params.unloadingAddress || undefined,
+                status: "active",
+              });
+              if (sSpec?.specification?.id) {
+                specIdsToLink.push(sSpec.specification.id);
+              }
             }
           }
 
-          // C. Carriage Contracts (for all assigned carriers)
+          // C. Carriage Contracts (for all assigned carriers not already covered by a linked carriage spec)
           for (let i = 0; i < allCarrierIds.length; i++) {
             const cId = allCarrierIds[i];
+            if (linkedCarriageCounterpartyIds.has(cId)) continue;
             const carrierCounterparty = knownCounterparties.find((c) => c.id === cId);
             const suffix = allCarrierIds.length > 1 ? `/${i + 1}` : "";
             const carrierNameTag = carrierCounterparty?.shortName ? ` (${carrierCounterparty.shortName})` : "";
@@ -922,6 +966,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       setDealDeskOpen(false);
       setEditingDealId(null);
       setDealDeskCounterpartyTarget(null);
+      closeCounterpartyDialog();
       setSelectedDealId(dealId);
       const createdNote = createdCounterparties.length > 0
         ? ` (добавлено новых контрагентов: ${createdCounterparties.length})`
@@ -1501,6 +1546,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                     setSelectedDealId(dealId);
                   }}
                   onCreateWaybillFromSpec={handleCreateWaybillFromSpec}
+                  onSpecificationCreated={openDealDeskFromSpecification}
                 />
               </div>
             </section>
@@ -1529,7 +1575,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         </main>
       </div>
 
-      {selectedCounterparty && !counterpartyFormOpen && (
+      {selectedCounterparty && !counterpartyFormOpen && !dealDeskOpen && (
         <div className="agro-dialog-backdrop" role="presentation" onMouseDown={closeCounterpartyDialog}>
           <section className="agro-dialog agro-counterparty-card" role="dialog" aria-modal="true" aria-label="Карточка контрагента" onMouseDown={(event) => event.stopPropagation()}>
             <div className="agro-dialog-head">
@@ -2525,6 +2571,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         counterpartyName={selectedCounterparty?.shortName || selectedCounterparty?.name}
         nextNumber={specModalNextNumber}
         editingSpec={specModalEditing}
+        onCreated={openDealDeskFromSpecification}
       />
 
       {counterpartyFormOpen && (
