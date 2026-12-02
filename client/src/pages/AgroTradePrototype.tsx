@@ -13,7 +13,8 @@ import { AddContractSpecificationModal, type ContractRef, type SpecEditingData }
 import { useBankLookup } from "@/hooks/useBankLookup";
 import { usePartyLookup, type PartyLookupResult } from "@/hooks/usePartyLookup";
 import { computeDealEconomics } from "@shared/dealEconomics";
-import Waybills from "./Waybills";
+import { resolveDealStageAction, type DealStageAction, type DealStageKey } from "@shared/dealStageActions";
+import Waybills, { type WaybillInitialAction } from "./Waybills";
 import Contracts from "./Contracts";
 import Specifications from "./Specifications";
 
@@ -224,6 +225,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   } | null>(null);
   const [editingDealId, setEditingDealId] = useState<number | null>(null);
   const [pendingWaybillSpecId, setPendingWaybillSpecId] = useState<number | null>(null);
+  const [pendingWaybillAction, setPendingWaybillAction] = useState<WaybillInitialAction | null>(null);
   const [counterpartyForm, setCounterpartyForm] = useState<CounterpartyFormState>(emptyCounterpartyForm);
   const [organizationForm, setOrganizationForm] = useState<OrganizationFormState>(emptyOrganizationForm);
   const [dealForm, setDealForm] = useState<DealFormState>(emptyDealForm);
@@ -244,6 +246,10 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   const [specModalNextNumber, setSpecModalNextNumber] = useState<string>("1");
   const [specModalEditing, setSpecModalEditing] = useState<SpecEditingData | null>(null);
   const [specFilterTabs, setSpecFilterTabs] = useState<Record<number, "all" | "active" | "past">>({});
+  const [attachSpecIdInDealCard, setAttachSpecIdInDealCard] = useState<string>("");
+  const [attachPurchaseSpecIdInDealCard, setAttachPurchaseSpecIdInDealCard] = useState<string>("");
+  const [attachDealByUnlinkedSpec, setAttachDealByUnlinkedSpec] = useState<Record<number, string>>({});
+  const [attachDealByPurchaseSpec, setAttachDealByPurchaseSpec] = useState<Record<number, string>>({});
 
   const updateSpecStatusMutation = trpc.specifications.updateStatus.useMutation({
     onSuccess: () => {
@@ -325,6 +331,30 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     },
   });
   const updateSpecificationDeal = trpc.specifications.update.useMutation();
+  const attachSpecToDeal = trpc.deals.attachSpecification.useMutation({
+    onSuccess: (updatedDeal) => {
+      utils.deals.list.invalidate();
+      utils.specifications.list.invalidate();
+      utils.dashboard.stats.invalidate();
+      setAttachSpecIdInDealCard("");
+      setAttachPurchaseSpecIdInDealCard("");
+      toast.success(updatedDeal?.number ? `Спецификация привязана к сделке № ${updatedDeal.number}` : "Спецификация привязана к сделке");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Не удалось привязать спецификацию к сделке");
+    },
+  });
+  const detachSpecFromDeal = trpc.deals.detachSpecification.useMutation({
+    onSuccess: () => {
+      utils.deals.list.invalidate();
+      utils.specifications.list.invalidate();
+      utils.dashboard.stats.invalidate();
+      toast.success("Спецификация отвязана от сделки");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Не удалось отвязать спецификацию");
+    },
+  });
   const deleteDealMutation = trpc.deals.delete.useMutation({
     onSuccess: (_, variables) => {
       utils.deals.list.invalidate();
@@ -379,8 +409,98 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   function handleCreateWaybillFromSpec(specId: number) {
     closeCounterpartyDialog();
     setSelectedDealId(null);
+    setPendingWaybillAction(null);
     setPendingWaybillSpecId(specId);
     showView("ttn");
+  }
+
+  function handleWaybillStageAction(action: WaybillInitialAction) {
+    closeCounterpartyDialog();
+    setSelectedDealId(null);
+    setPendingWaybillSpecId(null);
+    setPendingWaybillAction(action);
+    showView("ttn");
+  }
+
+  function executeDealStageAction(action: DealStageAction) {
+    switch (action.type) {
+      case "edit_spec": {
+        const spec = specificationsById.get(action.specificationId);
+        const contract = contractsById.get(action.contractId);
+        if (spec && contract) {
+          openEditSpecModal(contract, {
+            id: spec.id,
+            number: spec.number,
+            cargoName: spec.cargoName,
+            volumeTotal: spec.volumeTotal,
+            pricePerUnit: spec.pricePerUnit,
+            status: spec.status,
+            notes: spec.notes,
+            loadingAddress: spec.loadingAddress,
+            unloadingAddress: spec.unloadingAddress,
+            vatRate: (spec as any).vatRate ?? "10",
+          });
+        } else {
+          setSelectedDealId(null);
+          showView("specifications");
+        }
+        return;
+      }
+      case "create_spec": {
+        const contract = contractsById.get(action.contractId);
+        if (contract) {
+          const count = specifications.filter((s) => s.specification.contractId === contract.id).length;
+          openAddSpecModal(contract, count);
+        } else {
+          setSelectedDealId(null);
+          showView("specifications");
+        }
+        return;
+      }
+      case "open_deal_desk":
+        openEditDeal(action.dealId);
+        return;
+      case "open_specifications":
+        setSelectedDealId(null);
+        showView("specifications");
+        return;
+      case "open_counterparty":
+        setSelectedDealId(null);
+        showView("contractors");
+        setSelectedCounterpartyId(action.counterpartyId);
+        window.history.pushState(null, "", `/counterparties/${action.counterpartyId}`);
+        return;
+      case "create_waybill_from_spec":
+        handleCreateWaybillFromSpec(action.specificationId);
+        return;
+      case "edit_waybill":
+        handleWaybillStageAction({
+          type: "edit",
+          waybillId: action.waybillId,
+          filterSpecId: action.filterSpecId,
+        });
+        return;
+      case "close_waybill":
+        handleWaybillStageAction({
+          type: "close",
+          waybillId: action.waybillId,
+          filterSpecId: action.filterSpecId,
+        });
+        return;
+      case "waybill_details":
+        handleWaybillStageAction({
+          type: "details",
+          waybillId: action.waybillId,
+          filterSpecId: action.filterSpecId,
+        });
+        return;
+      case "open_waybills":
+        handleWaybillStageAction({
+          type: "filter",
+          filterSpecId: action.filterSpecId,
+        });
+        return;
+    }
   }
 
   function showView(view: ViewKey) {
@@ -463,24 +583,23 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   }, [specifications, dealRecords, contractsById]);
 
   const dealViewModels = useMemo(() => dealRecords.map((deal) => {
-    const saleSpecItem =
-      (deal.saleSpecificationId
-        ? specifications.find((item) => item.specification.id === deal.saleSpecificationId)
-        : undefined) ??
-      specifications.find((item) => {
-        if (item.specification.dealId !== deal.id) return false;
-        const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
-        return kind === "sale";
-      }) ??
-      null;
+    const saleSpecItemsMap = new Map<number, (typeof specifications)[number]>();
+    if (deal.saleSpecificationId) {
+      const primary = specifications.find((item) => item.specification.id === deal.saleSpecificationId);
+      if (primary) saleSpecItemsMap.set(primary.specification.id, primary);
+    }
+    for (const item of specifications) {
+      if (item.specification.dealId !== deal.id) continue;
+      const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
+      if (kind === "sale") {
+        saleSpecItemsMap.set(item.specification.id, item);
+      }
+    }
+    const saleSpecItems = Array.from(saleSpecItemsMap.values());
+    const saleSpecItem = saleSpecItems[0] ?? null;
 
     const directLinkedSpecs = specifications.filter((item) => item.specification.dealId === deal.id);
-    const saleSpecIds = new Set<number>();
-    if (saleSpecItem) saleSpecIds.add(saleSpecItem.specification.id);
-    for (const s of directLinkedSpecs) {
-      const kind = s.contract?.contractKind ?? contractsById.get(s.specification.contractId)?.contractKind;
-      if (kind === "sale") saleSpecIds.add(s.specification.id);
-    }
+    const saleSpecIds = new Set<number>(saleSpecItems.map((item) => item.specification.id));
 
     const linkedWaybills = waybills.filter(
       (waybill) => waybill.specificationId !== null && waybill.specificationId !== undefined && saleSpecIds.has(waybill.specificationId)
@@ -493,12 +612,18 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     );
 
     const linkedSpecMap = new Map(directLinkedSpecs.map((item) => [item.specification.id, item]));
-    if (saleSpecItem) linkedSpecMap.set(saleSpecItem.specification.id, saleSpecItem);
+    for (const sItem of saleSpecItems) {
+      linkedSpecMap.set(sItem.specification.id, sItem);
+    }
     for (const pSpecId of Array.from(stitchedPurchaseSpecIds)) {
       const found = specifications.find((item) => item.specification.id === pSpecId);
       if (found) linkedSpecMap.set(pSpecId, found);
     }
     const linkedSpecifications = Array.from(linkedSpecMap.values());
+    const purchaseSpecItems = linkedSpecifications.filter((item) => {
+      const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
+      return kind === "purchase";
+    });
 
     const linkedContractIds = new Set<number>(linkedSpecifications.map((item) => item.specification.contractId));
     for (const w of linkedWaybills) {
@@ -509,12 +634,14 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
     const economics = computeDealEconomics({
       deal,
-      saleSpec: saleSpecItem?.specification ?? null,
+      saleSpecs: saleSpecItems.map((item) => item.specification),
+      purchaseSpecs: purchaseSpecItems.map((item) => item.specification),
       waybills: linkedWaybills,
       specificationsById,
       contractsById,
       counterpartiesById,
     });
+    const cropsLabel = economics.crops.length > 0 ? economics.crops.join(" · ") : deal.cargoName;
 
     const dealCarrierIds: number[] = [];
     if (deal.carrierIds) {
@@ -530,32 +657,75 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     const buyerContract = contracts.find((item) => item.contract.counterpartyId === deal.buyerId && item.contract.contractKind === "sale");
     const saleContract = linkedContracts.find((item) => item.contract.contractKind === "sale") ?? buyerContract;
 
-    const weightProblem = linkedWaybills.some((waybill) => (
+    const weightProblemWaybill = linkedWaybills.find((waybill) => (
       waybill.status === "delivered" && (
         waybill.dispatchedWeight === null || waybill.receivedWeight === null ||
         Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > 0.001
       )
-    ));
+    )) ?? null;
+    const weightProblem = Boolean(weightProblemWaybill);
     const allWaybillsClosed = linkedWaybills.length > 0 && linkedWaybills.every((waybill) => (
       waybill.status === "delivered" && waybill.dispatchedWeight !== null && waybill.receivedWeight !== null
     ));
 
+    const hasBuyerUnlinkedSaleSpecs = specifications.some((item) => {
+      const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
+      if (kind !== "sale") return false;
+      if (item.specification.counterpartyId !== deal.buyerId) return false;
+      if (item.specification.status === "cancelled") return false;
+      if (item.specification.dealId === deal.id) return false;
+      return !item.specification.dealId && !saleSpecItems.some((s) => s.specification.id === item.specification.id);
+    });
+
+    const stageActionContext = {
+      dealId: deal.id,
+      saleSpecs: saleSpecItems.map((s) => ({
+        specificationId: s.specification.id,
+        contractId: s.specification.contractId,
+      })),
+      buyerSaleContractId: buyerContract?.contract.id ?? null,
+      hasBuyerUnlinkedSaleSpecs,
+      purchaseSpecs: purchaseSpecItems.map((p) => ({
+        specificationId: p.specification.id,
+        contractId: p.specification.contractId,
+      })),
+      sellersCount: economics.sellers.length,
+      firstSellerId: economics.sellers[0]?.sellerId ?? null,
+      carriersFromWaybillsCount: economics.carriers.length,
+      dealCarriersCount: dealCarrierIds.length,
+      waybills: linkedWaybills.map((w) => ({
+        id: w.id,
+        status: w.status,
+        dispatchedWeight: w.dispatchedWeight,
+        receivedWeight: w.receivedWeight,
+      })),
+      weightProblemWaybillId: weightProblemWaybill?.id ?? null,
+      allWaybillsClosed,
+    };
+
     const stages = [
       {
+        key: "sale_spec" as DealStageKey,
         title: "Продажная спецификация (основа)",
-        detail: saleSpecItem
-          ? `Спека № ${saleSpecItem.specification.number}${saleContract ? ` · Дог. № ${saleContract.contract.number}` : ""} · ${economics.salePricePerTon.toLocaleString("ru-RU")} ₽/т`
-          : "Ожидается привязка продажной спеки",
-        state: saleSpecItem ? ("complete" as const) : ("waiting" as const),
+        detail: saleSpecItems.length > 1
+          ? `${saleSpecItems.length} спеки (${saleSpecItems.map((s) => `№ ${s.specification.number}`).join(", ")}) · средн. ${Math.round(economics.salePricePerTon).toLocaleString("ru-RU")} ₽/т`
+          : saleSpecItem
+            ? `Спека № ${saleSpecItem.specification.number}${saleContract ? ` · Дог. № ${saleContract.contract.number}` : ""} · ${economics.salePricePerTon.toLocaleString("ru-RU")} ₽/т`
+            : "Ожидается привязка продажной спеки",
+        state: saleSpecItems.length > 0 ? ("complete" as const) : ("waiting" as const),
+        resolvedAction: resolveDealStageAction("sale_spec", stageActionContext),
       },
       {
+        key: "stitched_seller" as DealStageKey,
         title: "Сращивание с СХТП (через ТТН)",
         detail: economics.sellers.length > 0
           ? `${economics.sellers.length} СХТП: ${economics.sellers.map((s) => s.sellerName).join(", ")}`
           : "Оформите ТТН из спеки — СХТП и закупочная спека подтянутся автоматически",
         state: economics.sellers.length > 0 ? ("complete" as const) : ("waiting" as const),
+        resolvedAction: resolveDealStageAction("stitched_seller", stageActionContext),
       },
       {
+        key: "carriers_tariffs" as DealStageKey,
         title: "Перевозчики и тарифы (₽/т)",
         detail: economics.carriers.length > 0
           ? `${economics.carriers.map((c) => `${c.carrierName} (${Math.round(c.avgTariffPerTon).toLocaleString("ru-RU")} ₽/т)`).join(", ")}`
@@ -563,15 +733,19 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
             ? `Назначено перевозчиков: ${dealCarrierIds.length}`
             : "Тарифы и перевозчики подтянутся из ТТН",
         state: economics.carriers.length > 0 || dealCarrierIds.length > 0 ? ("complete" as const) : ("waiting" as const),
+        resolvedAction: resolveDealStageAction("carriers_tariffs", stageActionContext),
       },
       {
+        key: "waybill_shipment" as DealStageKey,
         title: "Отгрузка по ТТН",
         detail: linkedWaybills.length
           ? `ТТН: ${linkedWaybills.length} · ${formatTons(economics.shippedOrAssignedTons)} из ${formatTons(economics.plannedVolumeTons)}${linkedWaybills.filter((w) => w.status === "in_transit").length ? `, в пути: ${linkedWaybills.filter((w) => w.status === "in_transit").length}` : ""}`
           : "ТТН ещё не оформлены",
         state: linkedWaybills.length ? ("complete" as const) : ("waiting" as const),
+        resolvedAction: resolveDealStageAction("waybill_shipment", stageActionContext),
       },
       {
+        key: "closure_weight" as DealStageKey,
         title: "Закрытие и вес",
         detail: !linkedWaybills.length
           ? "Ожидается закрытие ТТН"
@@ -587,11 +761,15 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
             : allWaybillsClosed
               ? ("complete" as const)
               : ("waiting" as const),
+        resolvedAction: resolveDealStageAction("closure_weight", stageActionContext),
       },
     ];
     return {
       deal,
       saleSpecItem,
+      saleSpecItems,
+      purchaseSpecItems,
+      cropsLabel,
       saleContract,
       linkedSpecifications,
       linkedContracts,
@@ -603,6 +781,11 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     };
   }), [contracts, dealRecords, specifications, waybills, specificationsById, contractsById, counterpartiesById]);
   const selectedDeal = dealViewModels.find((item) => item.deal.id === selectedDealId) ?? null;
+
+  useEffect(() => {
+    setAttachSpecIdInDealCard("");
+    setAttachPurchaseSpecIdInDealCard("");
+  }, [selectedDealId]);
 
   const dashboardData = useMemo(() => {
     const activeContracts = contracts.filter((item) => item.contract.status === "active").length;
@@ -805,10 +988,21 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       }
       const allCarrierIds = Array.from(new Set([...baseCarrierIds, ...manualCarrierIds]));
 
+      const firstSaleSpecId =
+        params.sourceSpecification?.contractKind === "sale"
+          ? params.sourceSpecification.id
+          : params.specificationIds.find((sid) => {
+              const found = specifications.find((item) => item.specification.id === sid);
+              const kind =
+                found?.contract?.contractKind ??
+                (found ? contractsById.get(found.specification.contractId)?.contractKind : null);
+              return kind === "sale";
+            });
+
       const dealData = {
         number: normalizedDealNumber,
-        ...(!editingDealId && params.sourceSpecification?.contractKind === "sale"
-          ? { saleSpecificationId: params.sourceSpecification.id }
+        ...(editingDealId || firstSaleSpecId
+          ? { saleSpecificationId: firstSaleSpecId ?? null }
           : {}),
         sellerId: resolvedSellerId,
         buyerId: resolvedBuyerId,
@@ -950,8 +1144,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         }
       }
 
-      // Link specifications to deal
-      if (specIdsToLink.length > 0) {
+      // Link/sync specifications to deal
+      if (editingDealId || specIdsToLink.length > 0) {
         await syncDealSpecifications(dealId, specIdsToLink);
       }
 
@@ -1240,6 +1434,11 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                       const spec = item.specification;
                       const cpName = item.counterparty?.shortName || item.counterparty?.name || "Экспортер";
                       const contractNumber = item.contract?.number || "—";
+                      const buyerDeals = dealRecords.filter(
+                        (d) => d.buyerId === spec.counterpartyId && d.status !== "cancelled",
+                      );
+                      const selectedTargetDealId =
+                        attachDealByUnlinkedSpec[spec.id] || (buyerDeals[0] ? String(buyerDeals[0].id) : "");
                       return (
                         <div
                           key={spec.id}
@@ -1262,7 +1461,44 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                               {spec.pricePerUnit ? ` · ${Number(spec.pricePerUnit).toLocaleString("ru-RU")} ₽/т` : ""}
                             </div>
                           </div>
-                          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                            {buyerDeals.length > 0 && (
+                              <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                                <select
+                                  value={selectedTargetDealId}
+                                  onChange={(e) =>
+                                    setAttachDealByUnlinkedSpec((prev) => ({ ...prev, [spec.id]: e.target.value }))
+                                  }
+                                  style={{
+                                    fontSize: "12px",
+                                    padding: "5px 8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid var(--line)",
+                                    background: "#fff",
+                                    color: "var(--soil)",
+                                  }}
+                                >
+                                  {buyerDeals.map((d) => (
+                                    <option key={d.id} value={d.id}>
+                                      Сделка № {d.number}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="agro-btn ghost small"
+                                  disabled={attachSpecToDeal.isPending || !selectedTargetDealId}
+                                  onClick={() =>
+                                    attachSpecToDeal.mutate({
+                                      dealId: Number(selectedTargetDealId),
+                                      specificationId: spec.id,
+                                    })
+                                  }
+                                >
+                                  + В сделку
+                                </button>
+                              </div>
+                            )}
                             <button
                               type="button"
                               className="agro-btn small"
@@ -1318,9 +1554,13 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                         <div className="agro-deal-card-main">
                           <div className="agro-deal-number">
                             Сделка № {model.deal.number}
-                            {model.saleSpecItem ? ` · Продажная СП № ${model.saleSpecItem.specification.number}` : ""}
+                            {model.saleSpecItems.length > 1
+                              ? ` · ${model.saleSpecItems.length} спеки: ${model.saleSpecItems.map((s) => `№ ${s.specification.number}`).join(", ")}`
+                              : model.saleSpecItem
+                                ? ` · Продажная СП № ${model.saleSpecItem.specification.number}`
+                                : ""}
                           </div>
-                          <strong>{model.deal.cargoName}{model.deal.cargoGrade ? ` · ${model.deal.cargoGrade}` : ""}</strong>
+                          <strong>{model.cropsLabel}{model.deal.cargoGrade ? ` · ${model.deal.cargoGrade}` : ""}</strong>
                           <span>
                             {formatTons(decimal(model.economics.plannedVolumeTons || model.deal.plannedVolume))} · {sellersText} → {buyer?.shortName || buyer?.name || "Покупатель не найден"}
                           </span>
@@ -1564,6 +1804,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                 <Waybills
                   createFromSpecId={pendingWaybillSpecId}
                   onCreateFromSpecHandled={() => setPendingWaybillSpecId(null)}
+                  initialAction={pendingWaybillAction}
+                  onInitialActionHandled={() => setPendingWaybillAction(null)}
                   onOpenDeal={(dealId) => {
                     showView("deals");
                     setSelectedDealId(dealId);
@@ -1900,6 +2142,21 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                             const specLinkedDeal = isSaleContract
                               ? dealRecords.find((d) => d.id === spec.dealId || d.saleSpecificationId === spec.id)
                               : undefined;
+                            const saleLinkedDealModel = specLinkedDeal
+                              ? dealViewModels.find((m) => m.deal.id === specLinkedDeal.id)
+                              : undefined;
+                            const purchaseLinkedDeal = isPurchaseContract
+                              ? dealRecords.find((d) => d.id === spec.dealId) ??
+                                dealViewModels.find((m) =>
+                                  m.purchaseSpecItems.some((p) => p.specification.id === spec.id),
+                                )?.deal
+                              : undefined;
+                            const activeDealsForPurchase = isPurchaseContract && !purchaseLinkedDeal
+                              ? dealRecords.filter((d) => d.status !== "cancelled")
+                              : [];
+                            const selectedPurchaseTargetDealId =
+                              attachDealByPurchaseSpec[spec.id] ||
+                              (activeDealsForPurchase[0] ? String(activeDealsForPurchase[0].id) : "");
                             const stitchedPurchaseWaybillsCount = isPurchaseContract
                               ? waybills.filter((w) => w.purchaseSpecificationId === spec.id).length
                               : 0;
@@ -2001,11 +2258,62 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                                       </>
                                     )}
                                     {isPurchaseContract && (
-                                      <span style={{ fontSize: "11px", color: "var(--soil-soft)", padding: "2px 6px", background: "#fef3c7", borderRadius: "6px" }}>
-                                        {stitchedPurchaseWaybillsCount > 0
-                                          ? `Связана с ТТН: ${stitchedPurchaseWaybillsCount} шт`
-                                          : "Привязывается через ТТН"}
-                                      </span>
+                                      <>
+                                        {purchaseLinkedDeal ? (
+                                          <button
+                                            type="button"
+                                            className="agro-btn ghost small"
+                                            onClick={() => {
+                                              closeCounterpartyDialog();
+                                              showView("deals");
+                                              setSelectedDealId(purchaseLinkedDeal.id);
+                                            }}
+                                          >
+                                            ⇄ Сделка № {purchaseLinkedDeal.number}
+                                          </button>
+                                        ) : activeDealsForPurchase.length > 0 ? (
+                                          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                                            <select
+                                              value={selectedPurchaseTargetDealId}
+                                              onChange={(e) =>
+                                                setAttachDealByPurchaseSpec((prev) => ({ ...prev, [spec.id]: e.target.value }))
+                                              }
+                                              style={{
+                                                fontSize: "11px",
+                                                padding: "3px 6px",
+                                                borderRadius: "5px",
+                                                border: "1px solid var(--line)",
+                                                background: "#fff",
+                                                color: "var(--soil)",
+                                              }}
+                                            >
+                                              {activeDealsForPurchase.map((d) => (
+                                                <option key={d.id} value={d.id}>
+                                                  Сделка № {d.number}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            <button
+                                              type="button"
+                                              className="agro-btn ghost small"
+                                              disabled={attachSpecToDeal.isPending || !selectedPurchaseTargetDealId}
+                                              onClick={() =>
+                                                attachSpecToDeal.mutate({
+                                                  dealId: Number(selectedPurchaseTargetDealId),
+                                                  specificationId: spec.id,
+                                                })
+                                              }
+                                            >
+                                              + В сделку
+                                            </button>
+                                          </div>
+                                        ) : null}
+                                        {stitchedPurchaseWaybillsCount > 0 && (
+                                          <span style={{ fontSize: "11px", color: "var(--soil-soft)", padding: "2px 6px", background: "#fef3c7", borderRadius: "6px" }}>
+                                            ТТН: {stitchedPurchaseWaybillsCount} шт
+                                          </span>
+                                        )}
+                                      </>
                                     )}
                                     <select
                                       value={spec.status}
@@ -2128,6 +2436,38 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                                   </div>
                                 </div>
 
+                                {/* Sale spec nested purchase specs summary */}
+                                {isSaleContract && saleLinkedDealModel && saleLinkedDealModel.economics.purchaseSpecs.length > 0 && (
+                                  <div
+                                    style={{
+                                      background: "#FFFBEB",
+                                      border: "1px solid #FDE68A",
+                                      borderRadius: "6px",
+                                      padding: "8px 10px",
+                                      fontSize: "11.5px",
+                                      color: "#78350F",
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: "4px",
+                                    }}
+                                  >
+                                    <div style={{ fontWeight: 700 }}>
+                                      Закупочные спецификации в сделке № {saleLinkedDealModel.deal.number} ({saleLinkedDealModel.economics.purchaseSpecs.length}):
+                                    </div>
+                                    {saleLinkedDealModel.economics.purchaseSpecs.map((ps) => (
+                                      <div key={ps.specificationId} style={{ display: "flex", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                                        <span>
+                                          • <b>СП № {ps.number}</b> ({ps.sellerName}) · {ps.cargoName}
+                                        </span>
+                                        <span>
+                                          {ps.plannedTons > 0 ? `${ps.plannedTons.toLocaleString("ru-RU")} т · ` : ""}
+                                          <b>{ps.pricePerUnit.toLocaleString("ru-RU")} ₽/т</b>
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
                                 {/* Bottom row: Scan Attachments */}
                                 <div>
                                   <ScanAttachments
@@ -2194,9 +2534,13 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
               <div>
                 <div className="agro-dialog-kicker">
                   Сделка № {selectedDeal.deal.number}
-                  {selectedDeal.saleSpecItem ? ` · Основа: Продажная СП № ${selectedDeal.saleSpecItem.specification.number}` : ""}
+                  {selectedDeal.saleSpecItems.length > 1
+                    ? ` · Спеки: ${selectedDeal.saleSpecItems.map((s) => `№ ${s.specification.number}`).join(", ")}`
+                    : selectedDeal.saleSpecItem
+                      ? ` · Основа: Продажная СП № ${selectedDeal.saleSpecItem.specification.number}`
+                      : ""}
                 </div>
-                <h2>{selectedDeal.deal.cargoName}{selectedDeal.deal.cargoGrade ? ` · ${selectedDeal.deal.cargoGrade}` : ""}</h2>
+                <h2>{selectedDeal.cropsLabel}{selectedDeal.deal.cargoGrade ? ` · ${selectedDeal.deal.cargoGrade}` : ""}</h2>
                 <span className={selectedDeal.weightProblem ? "agro-status-attention" : "agro-status-ok"}>{dealStatusLabel(selectedDeal.deal.status)}</span>
               </div>
               <button type="button" className="agro-icon-button" onClick={() => setSelectedDealId(null)} aria-label="Закрыть карточку" title="Закрыть">×</button>
@@ -2211,11 +2555,9 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                   + Оформить ТТН из спеки
                 </button>
               )}
-              {!selectedDeal.saleSpecItem && (
-                <button type="button" className="agro-btn ghost small" onClick={() => openEditDeal(selectedDeal.deal.id)}>
-                  Редактировать в Deal Desk
-                </button>
-              )}
+              <button type="button" className="agro-btn ghost small" onClick={() => openEditDeal(selectedDeal.deal.id)}>
+                Редактировать в Deal Desk
+              </button>
               <select
                 value={selectedDeal.deal.status}
                 onChange={async (e) => {
@@ -2346,12 +2688,12 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                 value={counterparties.find((counterparty) => counterparty.id === selectedDeal.deal.buyerId)?.shortName || counterparties.find((counterparty) => counterparty.id === selectedDeal.deal.buyerId)?.name}
               />
               <DetailItem
-                label="Продажная спека (основа)"
-                value={selectedDeal.saleSpecItem
-                  ? `СП № ${selectedDeal.saleSpecItem.specification.number}${selectedDeal.saleContract ? ` (Дог. ${selectedDeal.saleContract.contract.number})` : ""}`
-                  : "Не привязана"}
+                label="Продажные спеки"
+                value={selectedDeal.saleSpecItems.length > 0
+                  ? selectedDeal.saleSpecItems.map((s) => `СП № ${s.specification.number}`).join(", ")
+                  : "Не привязаны"}
               />
-              <DetailItem label="Цена продажи" value={`${selectedDeal.economics.salePricePerTon.toLocaleString("ru-RU")} ₽/т`} />
+              <DetailItem label="Цена продажи (средн.)" value={`${Math.round(selectedDeal.economics.salePricePerTon).toLocaleString("ru-RU")} ₽/т`} />
               <DetailItem
                 label="Продавцы (СХТП из ТТН)"
                 value={selectedDeal.economics.sellers.length > 0
@@ -2372,46 +2714,333 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
               />
             </div>
 
-            <div className="agro-deal-section">
-              <h3>Подтянутые из ТТН продавцы (СХТП и закупочные спеки)</h3>
-              {!selectedDeal.economics.sellers.length ? (
-                <div className="agro-muted">Пока нет оформленных ТТН — продавец (СХТП) и его закупочная спецификация подтянутся после оформления первой ТТН.</div>
-              ) : (
-                <div className="agro-linked-document-list">
-                  {selectedDeal.economics.sellers.map((s) => (
+            {(() => {
+              const buyerUnlinkedSaleSpecs = specifications.filter((item) => {
+                const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
+                if (kind !== "sale") return false;
+                if (item.specification.counterpartyId !== selectedDeal.deal.buyerId) return false;
+                if (item.specification.status === "cancelled") return false;
+                if (item.specification.dealId === selectedDeal.deal.id) return false;
+                return !item.specification.dealId && !selectedDeal.saleSpecItems.some((s) => s.specification.id === item.specification.id);
+              });
+              const buyerSaleContract = contracts.find(
+                (c) => c.contract.counterpartyId === selectedDeal.deal.buyerId && c.contract.contractKind === "sale",
+              )?.contract;
+              const buyerSaleContractSpecCount = buyerSaleContract
+                ? specifications.filter((s) => s.specification.contractId === buyerSaleContract.id).length
+                : 0;
+              const selectedAttachSpecId =
+                attachSpecIdInDealCard && buyerUnlinkedSaleSpecs.some((s) => String(s.specification.id) === attachSpecIdInDealCard)
+                  ? attachSpecIdInDealCard
+                  : buyerUnlinkedSaleSpecs[0]
+                    ? String(buyerUnlinkedSaleSpecs[0].specification.id)
+                    : "";
+
+              return (
+                <div className="agro-deal-section">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+                    <h3 style={{ margin: 0 }}>
+                      Продажные спецификации и культуры в сделке ({selectedDeal.economics.saleSpecs.length})
+                    </h3>
+                    {buyerSaleContract && (
+                      <button
+                        type="button"
+                        className="agro-btn ghost small"
+                        onClick={() => openAddSpecModal(buyerSaleContract, buyerSaleContractSpecCount)}
+                      >
+                        + Новая спека
+                      </button>
+                    )}
+                  </div>
+
+                  {!selectedDeal.economics.saleSpecs.length ? (
+                    <div className="agro-muted">К сделке пока не привязана ни одна продажная спецификация.</div>
+                  ) : (
+                    <div className="agro-linked-document-list" style={{ marginBottom: "10px" }}>
+                      {selectedDeal.economics.saleSpecs.map((s) => (
+                        <div
+                          key={s.specificationId}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "10px",
+                            padding: "10px 12px",
+                            borderRadius: "8px",
+                            border: "1px solid var(--line)",
+                            background: "#fff",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--soil)" }}>
+                              СП № {s.number} · {s.cargoName}
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "var(--soil-soft)", marginTop: "2px" }}>
+                              {s.contractNumber ? `Дог. № ${s.contractNumber} · ` : ""}
+                              {s.pricePerUnit.toLocaleString("ru-RU")} ₽/т · Отгружено: {formatTons(s.shippedTons)} из {formatTons(s.plannedTons)}
+                              {s.waybillCount > 0
+                                ? ` · ${s.waybillCount} ТТН · Маржа: ${s.avgMarginPerTon >= 0 ? "+" : ""}${Math.round(s.avgMarginPerTon).toLocaleString("ru-RU")} ₽/т`
+                                : ""}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="agro-btn small"
+                              onClick={() => handleCreateWaybillFromSpec(s.specificationId)}
+                            >
+                              + ТТН
+                            </button>
+                            <button
+                              type="button"
+                              className="agro-btn ghost small"
+                              disabled={detachSpecFromDeal.isPending}
+                              onClick={() => {
+                                if (window.confirm(`Отвязать спецификацию № ${s.number} от сделки?`)) {
+                                  detachSpecFromDeal.mutate({
+                                    dealId: selectedDeal.deal.id,
+                                    specificationId: s.specificationId,
+                                  });
+                                }
+                              }}
+                            >
+                              Отвязать
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {buyerUnlinkedSaleSpecs.length > 0 && (
                     <div
-                      key={s.key}
                       style={{
                         display: "flex",
-                        justifyContent: "space-between",
                         alignItems: "center",
-                        flexWrap: "wrap",
                         gap: "8px",
-                        padding: "8px 10px",
-                        borderRadius: "6px",
-                        border: "1px solid var(--line)",
-                        background: "#fff",
+                        flexWrap: "wrap",
+                        padding: "10px 12px",
+                        borderRadius: "8px",
+                        background: "rgba(14, 124, 114, 0.05)",
+                        border: "1px dashed rgba(14, 124, 114, 0.3)",
                       }}
                     >
-                      <div>
-                        <b style={{ color: "var(--soil)" }}>{s.sellerName}</b>
-                        <div style={{ fontSize: "11.5px", color: "var(--soil-soft)" }}>
-                          {s.purchaseContractNumber ? `Дог. закупки № ${s.purchaseContractNumber}` : "Договор закупки"}
-                          {s.purchaseSpecificationNumber ? ` · Спека № ${s.purchaseSpecificationNumber}` : ""}
-                          {` · ${s.waybillCount} ТТН`}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: "right" }}>
-                        <b style={{ color: "var(--soil)" }}>{s.purchasePricePerTon.toLocaleString("ru-RU")} ₽/т</b>
-                        <div style={{ fontSize: "11.5px", color: "var(--soil-soft)" }}>
-                          {formatTons(s.totalTons)} · {Math.round(s.totalAmount).toLocaleString("ru-RU")} ₽
-                        </div>
-                      </div>
+                      <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--soil)" }}>
+                        Добавить спецификацию покупателя в сделку:
+                      </span>
+                      <select
+                        value={selectedAttachSpecId}
+                        onChange={(e) => setAttachSpecIdInDealCard(e.target.value)}
+                        style={{
+                          fontSize: "12px",
+                          padding: "6px 8px",
+                          borderRadius: "6px",
+                          border: "1px solid var(--line)",
+                          background: "#fff",
+                          color: "var(--soil)",
+                          flex: "1 1 220px",
+                        }}
+                      >
+                        {buyerUnlinkedSaleSpecs.map((item) => (
+                          <option key={item.specification.id} value={item.specification.id}>
+                            СП № {item.specification.number} · {item.specification.cargoName || "Культура"} (
+                            {item.specification.volumeTotal ? `${Number(item.specification.volumeTotal).toLocaleString("ru-RU")} т` : "—"}
+                            {item.specification.pricePerUnit ? `, ${Number(item.specification.pricePerUnit).toLocaleString("ru-RU")} ₽/т` : ""})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="agro-btn small"
+                        disabled={!selectedAttachSpecId || attachSpecToDeal.isPending}
+                        onClick={() =>
+                          attachSpecToDeal.mutate({
+                            dealId: selectedDeal.deal.id,
+                            specificationId: Number(selectedAttachSpecId),
+                          })
+                        }
+                      >
+                        {attachSpecToDeal.isPending ? "Привязка..." : "+ Привязать"}
+                      </button>
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
+
+            {(() => {
+              const unlinkedPurchaseSpecs = specifications.filter((item) => {
+                const kind = item.contract?.contractKind ?? contractsById.get(item.specification.contractId)?.contractKind;
+                if (kind !== "purchase") return false;
+                if (item.specification.status === "cancelled") return false;
+                if (item.specification.dealId === selectedDeal.deal.id) return false;
+                return !item.specification.dealId && !selectedDeal.purchaseSpecItems.some((p) => p.specification.id === item.specification.id);
+              });
+              const selectedPurchaseAttachId =
+                attachPurchaseSpecIdInDealCard &&
+                unlinkedPurchaseSpecs.some((s) => String(s.specification.id) === attachPurchaseSpecIdInDealCard)
+                  ? attachPurchaseSpecIdInDealCard
+                  : unlinkedPurchaseSpecs[0]
+                    ? String(unlinkedPurchaseSpecs[0].specification.id)
+                    : "";
+              const ttnOnlySellers = selectedDeal.economics.sellers.filter((s) => !s.purchaseSpecificationId);
+
+              return (
+                <div className="agro-deal-section">
+                  <h3>Закупочные спецификации и СХТП в сделке ({selectedDeal.economics.purchaseSpecs.length})</h3>
+                  {!selectedDeal.economics.purchaseSpecs.length && !ttnOnlySellers.length ? (
+                    <div className="agro-muted" style={{ marginBottom: "10px" }}>
+                      Закупочные спецификации ещё не привязаны — выберите свободную ниже или оформите ТТН.
+                    </div>
+                  ) : (
+                    <div className="agro-linked-document-list" style={{ marginBottom: "10px" }}>
+                      {selectedDeal.economics.purchaseSpecs.map((ps) => (
+                        <div
+                          key={ps.specificationId}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "8px",
+                            border: "1px solid var(--line)",
+                            background: "#fff",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--soil)" }}>
+                              СП № {ps.number} · {ps.cargoName}
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "var(--soil-soft)", marginTop: "2px" }}>
+                              СХТП: <b>{ps.sellerName}</b>
+                              {ps.contractNumber ? ` · Дог. № ${ps.contractNumber}` : ""}
+                              {` · ${ps.pricePerUnit.toLocaleString("ru-RU")} ₽/т`}
+                              {ps.plannedTons > 0 ? ` · Отгружено: ${formatTons(ps.shippedTons)} из ${formatTons(ps.plannedTons)}` : ""}
+                              {ps.waybillCount > 0 ? ` · ${ps.waybillCount} ТТН` : ""}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                            <div style={{ textAlign: "right" }}>
+                              <b style={{ color: "var(--soil)" }}>{ps.pricePerUnit.toLocaleString("ru-RU")} ₽/т</b>
+                              <div style={{ fontSize: "11px", color: "var(--soil-soft)" }}>
+                                {ps.waybillCount > 0
+                                  ? `${formatTons(ps.shippedTons)} · ${Math.round(ps.actualCost).toLocaleString("ru-RU")} ₽`
+                                  : `план ${Math.round(ps.plannedCost).toLocaleString("ru-RU")} ₽`}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="agro-btn ghost small"
+                              disabled={detachSpecFromDeal.isPending}
+                              onClick={() => {
+                                if (window.confirm(`Отвязать закупочную спецификацию № ${ps.number} от сделки?`)) {
+                                  detachSpecFromDeal.mutate({
+                                    dealId: selectedDeal.deal.id,
+                                    specificationId: ps.specificationId,
+                                  });
+                                }
+                              }}
+                            >
+                              Отвязать
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                      {ttnOnlySellers.map((s) => (
+                        <div
+                          key={s.key}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: "8px",
+                            padding: "8px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid var(--line)",
+                            background: "#fff",
+                          }}
+                        >
+                          <div>
+                            <b style={{ color: "var(--soil)" }}>{s.sellerName}</b>
+                            <div style={{ fontSize: "11.5px", color: "var(--soil-soft)" }}>
+                              {s.purchaseContractNumber ? `Дог. закупки № ${s.purchaseContractNumber}` : "Договор закупки"}
+                              {` · ${s.waybillCount} ТТН`}
+                            </div>
+                          </div>
+                          <div style={{ textAlign: "right" }}>
+                            <b style={{ color: "var(--soil)" }}>{s.purchasePricePerTon.toLocaleString("ru-RU")} ₽/т</b>
+                            <div style={{ fontSize: "11.5px", color: "var(--soil-soft)" }}>
+                              {formatTons(s.totalTons)} · {Math.round(s.totalAmount).toLocaleString("ru-RU")} ₽
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {unlinkedPurchaseSpecs.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        flexWrap: "wrap",
+                        padding: "10px 12px",
+                        borderRadius: "8px",
+                        background: "#FFFBEB",
+                        border: "1px dashed #FCD34D",
+                      }}
+                    >
+                      <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--soil)" }}>
+                        Добавить закупочную спецификацию в сделку:
+                      </span>
+                      <select
+                        value={selectedPurchaseAttachId}
+                        onChange={(e) => setAttachPurchaseSpecIdInDealCard(e.target.value)}
+                        style={{
+                          fontSize: "12px",
+                          padding: "6px 8px",
+                          borderRadius: "6px",
+                          border: "1px solid var(--line)",
+                          background: "#fff",
+                          color: "var(--soil)",
+                          flex: "1 1 240px",
+                        }}
+                      >
+                        {unlinkedPurchaseSpecs.map((item) => {
+                          const sellerName = item.counterparty?.shortName || item.counterparty?.name || "СХТП";
+                          return (
+                            <option key={item.specification.id} value={item.specification.id}>
+                              СП № {item.specification.number} · {sellerName} · {item.specification.cargoName || "Культура"} (
+                              {item.specification.volumeTotal ? `${Number(item.specification.volumeTotal).toLocaleString("ru-RU")} т` : "—"}
+                              {item.specification.pricePerUnit ? `, ${Number(item.specification.pricePerUnit).toLocaleString("ru-RU")} ₽/т` : ""})
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        className="agro-btn small"
+                        disabled={!selectedPurchaseAttachId || attachSpecToDeal.isPending}
+                        onClick={() =>
+                          attachSpecToDeal.mutate({
+                            dealId: selectedDeal.deal.id,
+                            specificationId: Number(selectedPurchaseAttachId),
+                          })
+                        }
+                      >
+                        {attachSpecToDeal.isPending ? "Привязка..." : "+ Привязать"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {selectedDeal.economics.carriers.length > 0 && (
               <div className="agro-deal-section">
@@ -2454,10 +3083,28 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
               <h3>Этапы сделки</h3>
               <div className="agro-deal-stages">
                 {selectedDeal.stages.map((stage, index) => (
-                  <div key={stage.title} className={`agro-deal-stage ${stage.state}`}>
+                  <div
+                    key={stage.key}
+                    className={`agro-deal-stage ${stage.state} interactive`}
+                    onClick={() => executeDealStageAction(stage.resolvedAction.action)}
+                  >
                     <span>{index + 1}</span>
                     <div><b>{stage.title}</b><small>{stage.detail}</small></div>
-                    <strong>{stage.state === "complete" ? "Готово" : stage.state === "attention" ? "Внимание" : "Ожидается"}</strong>
+                    <div className="agro-deal-stage-right">
+                      <strong className="agro-deal-stage-status">
+                        {stage.state === "complete" ? "Готово" : stage.state === "attention" ? "Внимание" : "Ожидается"}
+                      </strong>
+                      <button
+                        type="button"
+                        className={stage.resolvedAction.prominent ? "agro-btn small agro-stage-action-btn" : "agro-btn ghost small agro-stage-action-btn"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          executeDealStageAction(stage.resolvedAction.action);
+                        }}
+                      >
+                        {stage.resolvedAction.label}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2497,6 +3144,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                         <div>
                           <div>
                             <b>ТТН № {wb.waybillNumber}</b>
+                            {wb.saleSpecificationNumber ? ` · СП № ${wb.saleSpecificationNumber}` : ""}
+                            {wb.cargoName ? ` (${wb.cargoName})` : ""}
                             {wb.tonnage > 0 ? ` · ${formatTons(wb.tonnage)}` : ""}
                             {" · "}
                             <span style={{ color: "var(--soil-soft)" }}>
@@ -2546,7 +3195,17 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         contracts={contracts}
         saving={dealDeskSaving}
         deleting={deleteDealMutation.isPending}
+        attachingToDeal={attachSpecToDeal.isPending}
         onSubmit={handleDealDeskSubmit}
+        onAttachSpecToExistingDeal={async (dealId, specificationId) => {
+          await attachSpecToDeal.mutateAsync({ dealId, specificationId });
+          setDealDeskOpen(false);
+          setEditingDealId(null);
+          setDealDeskCounterpartyTarget(null);
+          closeCounterpartyDialog();
+          showView("deals");
+          setSelectedDealId(dealId);
+        }}
         onDelete={editingDealId ? () => handleDeleteDeal(editingDealId) : undefined}
         onOpenCreateCounterparty={(role) => {
           setDealDeskCounterpartyTarget(role);
@@ -2568,7 +3227,14 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
           setSpecModalEditing(null);
         }}
         contract={specModalContract}
-        counterpartyName={selectedCounterparty?.shortName || selectedCounterparty?.name}
+        counterpartyName={
+          selectedCounterparty?.shortName ||
+          selectedCounterparty?.name ||
+          (specModalContract
+            ? counterpartiesById.get(specModalContract.counterpartyId)?.shortName ||
+              counterpartiesById.get(specModalContract.counterpartyId)?.name
+            : undefined)
+        }
         nextNumber={specModalNextNumber}
         editingSpec={specModalEditing}
         onCreated={openDealDeskFromSpecification}
@@ -3577,14 +4243,18 @@ const agroStyles = `
 .agro-deal-section h3{font-family:var(--display); color:var(--soil); font-size:17px; margin:0 0 10px;}
 .agro-deal-stages{border-top:1px solid var(--line);}
 .agro-deal-stage{display:grid; grid-template-columns:28px minmax(0,1fr) auto; gap:10px; align-items:center; padding:11px 0; border-bottom:1px solid var(--line); font-size:13px;}
+.agro-deal-stage.interactive{cursor:pointer; padding:11px 8px; margin:0 -8px; border-radius:6px; transition:background-color .15s ease;}
+.agro-deal-stage.interactive:hover{background:#FAF7F0;}
 .agro-deal-stage>span{width:22px; height:22px; display:grid; place-items:center; border-radius:50%; background:var(--line); color:var(--soil-soft); font-size:11px; font-weight:700;}
 .agro-deal-stage.complete>span{background:var(--leaf); color:#fff;}
 .agro-deal-stage.attention>span{background:var(--rust); color:#fff;}
-.agro-deal-stage div{display:grid; gap:2px;}
+.agro-deal-stage div:not(.agro-deal-stage-right){display:grid; gap:2px;}
 .agro-deal-stage small{color:var(--soil-soft); font-size:11.5px;}
-.agro-deal-stage>strong{font-size:11px; color:var(--soil-soft); text-align:right;}
-.agro-deal-stage.complete>strong{color:var(--leaf);}
-.agro-deal-stage.attention>strong{color:var(--rust);}
+.agro-deal-stage-right{display:flex; align-items:center; gap:10px; flex-shrink:0;}
+.agro-deal-stage-status{font-size:11px; color:var(--soil-soft); text-align:right;}
+.agro-deal-stage.complete .agro-deal-stage-status{color:var(--leaf);}
+.agro-deal-stage.attention .agro-deal-stage-status{color:var(--rust);}
+.agro-stage-action-btn{padding:5px 11px; font-size:11.5px;}
 .agro-linked-documents{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:12px;}
 .agro-linked-documents div{border-bottom:2px solid var(--line); padding:8px 0; display:grid; gap:3px;}
 .agro-linked-documents span{font-size:11px; color:var(--soil-soft);}
@@ -3688,6 +4358,7 @@ const agroStyles = `
   .agro-kpi-row,.agro-reference-grid,.agro-dashboard-grid,.agro-deal-summary,.agro-linked-documents{grid-template-columns:1fr;}
   .agro-deal-card{align-items:flex-start; flex-direction:column;}
   .agro-deal-progress{align-items:flex-start;}
+  .agro-deal-stage-right{flex-direction:column; align-items:flex-end; gap:4px;}
   .agro-document-row{grid-template-columns:auto 1fr;}
   .agro-document-row span:not(.agro-tag){grid-column:2;}
   .agro-document-row time{grid-column:2;}

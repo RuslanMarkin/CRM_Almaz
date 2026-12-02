@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, like, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
 import path from "node:path";
@@ -355,32 +355,64 @@ export async function createDealFromSpecification(specificationId: number, custo
   return getDealById(created.id);
 }
 
-export async function syncDealFromWaybills(saleSpecificationId: number) {
+export async function syncDealById(dealId: number) {
   const db = await getDb();
   if (!db) return;
 
-  const specData = await getSpecificationById(saleSpecificationId);
-  if (!specData) return;
-
-  const deal =
-    (specData.specification.dealId ? await getDealById(specData.specification.dealId) : undefined) ??
-    (await getDealBySaleSpecificationId(saleSpecificationId));
+  const deal = await getDealById(dealId);
   if (!deal) return;
 
-  const linkedWaybills = await db
-    .select()
-    .from(waybills)
-    .where(
-      and(
-        eq(waybills.specificationId, saleSpecificationId),
-        isNull(waybills.deletedAt),
-        sql`${waybills.status} != 'cancelled'`
-      )
-    );
+  // Gather all non-deleted specifications linked to this deal (via dealId or legacy saleSpecificationId)
+  const linkedConditions = deal.saleSpecificationId
+    ? or(eq(specifications.dealId, deal.id), eq(specifications.id, deal.saleSpecificationId))
+    : eq(specifications.dealId, deal.id);
+
+  const dealSpecRows = await db
+    .select({
+      specification: specifications,
+      contract: contracts,
+    })
+    .from(specifications)
+    .leftJoin(contracts, eq(specifications.contractId, contracts.id))
+    .where(and(linkedConditions, isNull(specifications.deletedAt)));
+
+  const allSaleSpecs = dealSpecRows
+    .filter((row) => row.contract?.contractKind === "sale")
+    .map((row) => row.specification);
+
+  const allPurchaseSpecs = dealSpecRows
+    .filter((row) => row.contract?.contractKind === "purchase")
+    .map((row) => row.specification);
+
+  const allSaleSpecIds = allSaleSpecs.map((s) => s.id);
+  const effectiveSaleSpecIds =
+    allSaleSpecIds.length > 0
+      ? allSaleSpecIds
+      : deal.saleSpecificationId
+        ? [deal.saleSpecificationId]
+        : [];
+
+  const linkedWaybills =
+    effectiveSaleSpecIds.length > 0
+      ? await db
+          .select()
+          .from(waybills)
+          .where(
+            and(
+              inArray(waybills.specificationId, effectiveSaleSpecIds),
+              isNull(waybills.deletedAt),
+              sql`${waybills.status} != 'cancelled'`,
+            ),
+          )
+      : [];
 
   const sellerIdsSet = new Set<number>();
   const carrierIdsSet = new Set<number>();
   const purchaseSpecIdsSet = new Set<number>();
+
+  for (const p of allPurchaseSpecs) {
+    if (p.counterpartyId) sellerIdsSet.add(p.counterpartyId);
+  }
 
   for (const wb of linkedWaybills) {
     if (wb.supplierId) sellerIdsSet.add(wb.supplierId);
@@ -424,27 +456,201 @@ export async function syncDealFromWaybills(saleSpecificationId: number) {
     }
   }
 
-  const avgPurchasePrice =
+  let avgPurchasePrice =
     totalTonnage > 0
       ? weightedPriceSum / totalTonnage
       : simplePriceCount > 0
         ? simplePriceSum / simplePriceCount
         : 0;
 
+  if (avgPurchasePrice === 0 && allPurchaseSpecs.length > 0) {
+    let pVol = 0;
+    let pCost = 0;
+    let pSimpleSum = 0;
+    let pSimpleCount = 0;
+    for (const p of allPurchaseSpecs) {
+      const vol = Number(p.volumeTotal ?? 0);
+      const price = Number(p.pricePerUnit ?? 0);
+      if (Number.isFinite(vol) && vol > 0 && Number.isFinite(price) && price > 0) {
+        pVol += vol;
+        pCost += vol * price;
+      }
+      if (Number.isFinite(price) && price > 0) {
+        pSimpleSum += price;
+        pSimpleCount += 1;
+      }
+    }
+    avgPurchasePrice =
+      pVol > 0 && pCost > 0
+        ? pCost / pVol
+        : pSimpleCount > 0
+          ? pSimpleSum / pSimpleCount
+          : 0;
+  }
+
   const sellerIdsArr = Array.from(sellerIdsSet);
   const carrierIdsArr = Array.from(carrierIdsSet);
 
+  // Aggregate cargoName, plannedVolume, and weighted salePrice across all linked sale specs + purchase specs
+  const cropNames: string[] = [];
+  const seenCrops = new Set<string>();
+  let totalSaleVolume = 0;
+  let totalSaleRevenue = 0;
+  let nonZeroSalePriceSum = 0;
+  let nonZeroSalePriceCount = 0;
+
+  for (const s of allSaleSpecs) {
+    const crop = s.cargoName?.trim();
+    if (crop && !seenCrops.has(crop.toLowerCase())) {
+      seenCrops.add(crop.toLowerCase());
+      cropNames.push(crop);
+    }
+    const vol = Number(s.volumeTotal ?? 0);
+    const price = Number(s.pricePerUnit ?? 0);
+    if (Number.isFinite(vol) && vol > 0) {
+      totalSaleVolume += vol;
+      if (Number.isFinite(price) && price > 0) {
+        totalSaleRevenue += vol * price;
+      }
+    }
+    if (Number.isFinite(price) && price > 0) {
+      nonZeroSalePriceSum += price;
+      nonZeroSalePriceCount += 1;
+    }
+  }
+
+  for (const p of allPurchaseSpecs) {
+    const crop = p.cargoName?.trim();
+    if (crop && !seenCrops.has(crop.toLowerCase())) {
+      seenCrops.add(crop.toLowerCase());
+      cropNames.push(crop);
+    }
+  }
+
+  const aggregatedSalePrice =
+    totalSaleVolume > 0 && totalSaleRevenue > 0
+      ? totalSaleRevenue / totalSaleVolume
+      : nonZeroSalePriceCount > 0
+        ? nonZeroSalePriceSum / nonZeroSalePriceCount
+        : 0;
+
+  const nextSaleSpecId =
+    deal.saleSpecificationId && allSaleSpecIds.includes(deal.saleSpecificationId)
+      ? deal.saleSpecificationId
+      : allSaleSpecIds[0] ?? null;
+
+  const updateFields: Partial<InsertDeal> = {
+    saleSpecificationId: nextSaleSpecId,
+    sellerId: sellerIdsArr[0] ?? deal.sellerId ?? null,
+    sellerIds: sellerIdsArr.length > 0 ? JSON.stringify(sellerIdsArr) : deal.sellerIds ?? null,
+    carrierId: carrierIdsArr[0] ?? deal.carrierId ?? null,
+    carrierIds: carrierIdsArr.length > 0 ? JSON.stringify(carrierIdsArr) : deal.carrierIds ?? null,
+    purchasePrice: avgPurchasePrice > 0 ? avgPurchasePrice.toFixed(2) : deal.purchasePrice ?? null,
+  };
+
+  if (cropNames.length > 0) {
+    updateFields.cargoName = cropNames.join(", ").slice(0, 512);
+  }
+  if (totalSaleVolume > 0) {
+    updateFields.plannedVolume = totalSaleVolume.toFixed(3);
+  }
+  if (aggregatedSalePrice > 0) {
+    updateFields.salePrice = aggregatedSalePrice.toFixed(2);
+  }
+
+  await db.update(deals).set(updateFields).where(eq(deals.id, deal.id));
+}
+
+export async function syncDealFromWaybills(saleSpecificationId: number) {
+  const db = await getDb();
+  if (!db) return;
+
+  const specData = await getSpecificationById(saleSpecificationId);
+  if (!specData) return;
+
+  const deal =
+    (specData.specification.dealId ? await getDealById(specData.specification.dealId) : undefined) ??
+    (await getDealBySaleSpecificationId(saleSpecificationId));
+  if (!deal) return;
+
+  await syncDealById(deal.id);
+}
+
+export async function attachSpecificationToDeal(dealId: number, specificationId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+
+  const deal = await getDealById(dealId);
+  if (!deal) throw new Error("Сделка не найдена");
+
+  const specData = await getSpecificationById(specificationId);
+  if (!specData) throw new Error("Спецификация не найдена");
+
+  const spec = specData.specification;
+  const contractKind = specData.contract?.contractKind;
+
+  if (spec.dealId && spec.dealId !== dealId) {
+    const otherDeal = await getDealById(spec.dealId);
+    if (otherDeal) {
+      throw new Error(`Спецификация № ${spec.number} уже привязана к сделке № ${otherDeal.number}`);
+    }
+  }
+
+  if (contractKind === "sale" && spec.counterpartyId !== deal.buyerId) {
+    throw new Error("Продажная спецификация относится к другому покупателю");
+  }
+
   await db
-    .update(deals)
-    .set({
-      saleSpecificationId: deal.saleSpecificationId ?? saleSpecificationId,
-      sellerId: sellerIdsArr[0] ?? null,
-      sellerIds: sellerIdsArr.length > 0 ? JSON.stringify(sellerIdsArr) : null,
-      carrierId: carrierIdsArr[0] ?? null,
-      carrierIds: carrierIdsArr.length > 0 ? JSON.stringify(carrierIdsArr) : null,
-      purchasePrice: avgPurchasePrice > 0 ? avgPurchasePrice.toFixed(2) : null,
-    })
-    .where(eq(deals.id, deal.id));
+    .update(specifications)
+    .set({ dealId })
+    .where(eq(specifications.id, specificationId));
+
+  if (!deal.saleSpecificationId && contractKind === "sale") {
+    await db
+      .update(deals)
+      .set({ saleSpecificationId: specificationId })
+      .where(eq(deals.id, dealId));
+  }
+
+  await syncDealById(dealId);
+  return getDealById(dealId);
+}
+
+export async function detachSpecificationFromDeal(dealId: number, specificationId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+
+  const deal = await getDealById(dealId);
+  if (!deal) throw new Error("Сделка не найдена");
+
+  const specData = await getSpecificationById(specificationId);
+  if (!specData) throw new Error("Спецификация не найдена");
+
+  await db
+    .update(specifications)
+    .set({ dealId: null })
+    .where(and(eq(specifications.id, specificationId), eq(specifications.dealId, dealId)));
+
+  if (deal.saleSpecificationId === specificationId) {
+    const remainingSaleRows = await db
+      .select({ id: specifications.id })
+      .from(specifications)
+      .leftJoin(contracts, eq(specifications.contractId, contracts.id))
+      .where(
+        and(
+          eq(specifications.dealId, dealId),
+          isNull(specifications.deletedAt),
+          eq(contracts.contractKind, "sale"),
+        ),
+      );
+    await db
+      .update(deals)
+      .set({ saleSpecificationId: remainingSaleRows[0]?.id ?? null })
+      .where(eq(deals.id, dealId));
+  }
+
+  await syncDealById(dealId);
+  return getDealById(dealId);
 }
 
 export async function createDeal(data: InsertDeal) {

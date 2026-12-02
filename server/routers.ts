@@ -23,6 +23,8 @@ import {
   getDealByNumber,
   createDeal,
   createDealFromSpecification,
+  attachSpecificationToDeal,
+  detachSpecificationFromDeal,
   updateDeal,
   deleteDeal,
   getSpecifications,
@@ -531,6 +533,46 @@ export const appRouter = router({
             : msg.includes("уже создана") || msg.includes("уже существует")
               ? "CONFLICT"
               : "BAD_REQUEST";
+          throw new TRPCError({ code, message: msg });
+        }
+      }),
+
+    attachSpecification: publicProcedure
+      .input(
+        z.object({
+          dealId: z.number().int().positive(),
+          specificationId: z.number().int().positive(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return await attachSpecificationToDeal(input.dealId, input.specificationId);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "Не удалось привязать спецификацию";
+          const code = msg.includes("не найден") || msg.includes("не найдена")
+            ? "NOT_FOUND"
+            : msg.includes("уже привязана")
+              ? "CONFLICT"
+              : "BAD_REQUEST";
+          throw new TRPCError({ code, message: msg });
+        }
+      }),
+
+    detachSpecification: publicProcedure
+      .input(
+        z.object({
+          dealId: z.number().int().positive(),
+          specificationId: z.number().int().positive(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return await detachSpecificationFromDeal(input.dealId, input.specificationId);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "Не удалось отвязать спецификацию";
+          const code = msg.includes("не найден") || msg.includes("не найдена")
+            ? "NOT_FOUND"
+            : "BAD_REQUEST";
           throw new TRPCError({ code, message: msg });
         }
       }),

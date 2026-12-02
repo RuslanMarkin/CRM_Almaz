@@ -59,6 +59,7 @@ export interface WaybillEconomicsLike {
   netWeight?: string | number | null;
   dispatchedWeight?: string | number | null;
   receivedWeight?: string | number | null;
+  cargoName?: string | null;
   status: string;
 }
 
@@ -67,6 +68,9 @@ export interface WaybillEconomicsBreakdown {
   waybillNumber: string;
   status: string;
   tonnage: number;
+  saleSpecificationId: number | null;
+  saleSpecificationNumber: string | null;
+  cargoName: string | null;
   salePricePerTon: number;
   purchasePricePerTon: number;
   carrierTariffPerTon: number;
@@ -85,6 +89,42 @@ export interface WaybillEconomicsBreakdown {
   purchaseContractNumber: string | null;
   carrierId: number | null;
   carrierName: string | null;
+}
+
+export interface SaleSpecSummary {
+  specificationId: number;
+  number: string;
+  contractId: number;
+  contractNumber: string | null;
+  cargoName: string;
+  pricePerUnit: number;
+  plannedTons: number;
+  shippedTons: number;
+  deliveredTons: number;
+  remainingTons: number;
+  waybillCount: number;
+  plannedRevenue: number;
+  actualRevenue: number;
+  actualProfit: number;
+  avgMarginPerTon: number;
+}
+
+export interface PurchaseSpecSummary {
+  specificationId: number;
+  number: string;
+  contractId: number;
+  contractNumber: string | null;
+  sellerId: number | null;
+  sellerName: string;
+  cargoName: string;
+  pricePerUnit: number;
+  plannedTons: number;
+  shippedTons: number;
+  deliveredTons: number;
+  remainingTons: number;
+  waybillCount: number;
+  plannedCost: number;
+  actualCost: number;
 }
 
 export interface StitchedSellerSummary {
@@ -131,6 +171,9 @@ export interface DealEconomicsResult {
   waybillBreakdowns: WaybillEconomicsBreakdown[];
   sellers: StitchedSellerSummary[];
   carriers: StitchedCarrierSummary[];
+  saleSpecs: SaleSpecSummary[];
+  purchaseSpecs: PurchaseSpecSummary[];
+  crops: string[];
 }
 
 function toNum(value: string | number | null | undefined): number {
@@ -165,22 +208,116 @@ export function getWaybillEffectiveTonnage(waybill: Pick<WaybillEconomicsLike, "
 export function computeDealEconomics(params: {
   deal: DealLike;
   saleSpec?: SpecLike | null;
+  saleSpecs?: SpecLike[];
+  purchaseSpecs?: SpecLike[];
   waybills: WaybillEconomicsLike[];
   specificationsById: Map<number, SpecLike>;
   contractsById: Map<number, ContractLike>;
   counterpartiesById: Map<number, CounterpartyLike>;
 }): DealEconomicsResult {
-  const { deal, saleSpec, waybills, specificationsById, contractsById, counterpartiesById } = params;
+  const { deal, saleSpec, saleSpecs, purchaseSpecs, waybills, specificationsById, contractsById, counterpartiesById } = params;
 
-  const salePricePerTon = toNum(saleSpec?.pricePerUnit) || toNum(deal.salePrice);
-  const plannedVolumeTons = toNum(saleSpec?.volumeTotal) || toNum(deal.plannedVolume);
-  const plannedFullRevenue = plannedVolumeTons * salePricePerTon;
+  const effectiveSaleSpecsMap = new Map<number, SpecLike>();
+  if (saleSpecs) {
+    for (const s of saleSpecs) {
+      if (s && !effectiveSaleSpecsMap.has(s.id)) {
+        effectiveSaleSpecsMap.set(s.id, s);
+      }
+    }
+  }
+  if (saleSpec && !effectiveSaleSpecsMap.has(saleSpec.id)) {
+    effectiveSaleSpecsMap.set(saleSpec.id, saleSpec);
+  }
+  const effectiveSaleSpecs = Array.from(effectiveSaleSpecsMap.values());
+
+  const effectivePurchaseSpecsMap = new Map<number, SpecLike>();
+  if (purchaseSpecs) {
+    for (const p of purchaseSpecs) {
+      if (p && !effectivePurchaseSpecsMap.has(p.id)) {
+        effectivePurchaseSpecsMap.set(p.id, p);
+      }
+    }
+  }
+  const effectivePurchaseSpecs = Array.from(effectivePurchaseSpecsMap.values());
+
+  const specsPlannedVolume = effectiveSaleSpecs.reduce((sum, s) => sum + toNum(s.volumeTotal), 0);
+  const specsPlannedRevenue = effectiveSaleSpecs.reduce(
+    (sum, s) => sum + toNum(s.volumeTotal) * toNum(s.pricePerUnit),
+    0,
+  );
+  const nonZeroSpecPrices = effectiveSaleSpecs.map((s) => toNum(s.pricePerUnit)).filter((p) => p > 0);
+  const avgNonZeroSpecPrice =
+    nonZeroSpecPrices.length > 0
+      ? nonZeroSpecPrices.reduce((sum, p) => sum + p, 0) / nonZeroSpecPrices.length
+      : 0;
+
+  const plannedVolumeTons = specsPlannedVolume > 0 ? specsPlannedVolume : toNum(deal.plannedVolume);
+  const salePricePerTon =
+    specsPlannedVolume > 0 && specsPlannedRevenue > 0
+      ? specsPlannedRevenue / specsPlannedVolume
+      : avgNonZeroSpecPrice > 0
+        ? avgNonZeroSpecPrice
+        : toNum(deal.salePrice);
+  const plannedFullRevenue =
+    specsPlannedRevenue > 0 ? specsPlannedRevenue : plannedVolumeTons * salePricePerTon;
   const legacyTariff = extractLegacyTariffFromNotes(deal.notes);
 
   const activeWaybills = waybills.filter((w) => w.status !== "cancelled");
 
   const sellerMap = new Map<string, StitchedSellerSummary>();
   const carrierMap = new Map<string, StitchedCarrierSummary & { weightedTariffSum: number; simpleTariffSum: number }>();
+  const saleSpecSummaryMap = new Map<number, SaleSpecSummary & { simpleMarginSum: number }>();
+  const purchaseSpecSummaryMap = new Map<number, PurchaseSpecSummary>();
+
+  for (const s of effectiveSaleSpecs) {
+    const contract = contractsById.get(s.contractId);
+    const price = toNum(s.pricePerUnit);
+    const plannedTons = toNum(s.volumeTotal);
+    saleSpecSummaryMap.set(s.id, {
+      specificationId: s.id,
+      number: s.number,
+      contractId: s.contractId,
+      contractNumber: contract?.number ?? null,
+      cargoName: s.cargoName?.trim() || "Зерно",
+      pricePerUnit: price,
+      plannedTons,
+      shippedTons: 0,
+      deliveredTons: 0,
+      remainingTons: plannedTons,
+      waybillCount: 0,
+      plannedRevenue: plannedTons * price,
+      actualRevenue: 0,
+      actualProfit: 0,
+      avgMarginPerTon: 0,
+      simpleMarginSum: 0,
+    });
+  }
+
+  for (const p of effectivePurchaseSpecs) {
+    const contract = contractsById.get(p.contractId);
+    const sellerId = p.counterpartyId ?? contract?.counterpartyId ?? null;
+    const sellerParty = sellerId ? counterpartiesById.get(sellerId) : undefined;
+    const sellerName = sellerParty?.shortName || sellerParty?.name || "СХТП не указан";
+    const price = toNum(p.pricePerUnit);
+    const plannedTons = toNum(p.volumeTotal);
+    purchaseSpecSummaryMap.set(p.id, {
+      specificationId: p.id,
+      number: p.number,
+      contractId: p.contractId,
+      contractNumber: contract?.number ?? null,
+      sellerId,
+      sellerName,
+      cargoName: p.cargoName?.trim() || "Зерно",
+      pricePerUnit: price,
+      plannedTons,
+      shippedTons: 0,
+      deliveredTons: 0,
+      remainingTons: plannedTons,
+      waybillCount: 0,
+      plannedCost: plannedTons * price,
+      actualCost: 0,
+    });
+  }
 
   let shippedOrAssignedTons = 0;
   let deliveredTons = 0;
@@ -190,6 +327,13 @@ export function computeDealEconomics(params: {
 
   const waybillBreakdowns: WaybillEconomicsBreakdown[] = activeWaybills.map((w) => {
     const tonnage = getWaybillEffectiveTonnage(w);
+    const wbSaleSpec =
+      (w.specificationId ? specificationsById.get(w.specificationId) ?? null : null) ??
+      saleSpec ??
+      effectiveSaleSpecs[0] ??
+      null;
+    const wbSalePricePerTon = toNum(wbSaleSpec?.pricePerUnit) || salePricePerTon;
+
     const purchaseSpec = w.purchaseSpecificationId ? specificationsById.get(w.purchaseSpecificationId) ?? null : null;
     const purchaseContract =
       (w.purchaseContractId ? contractsById.get(w.purchaseContractId) ?? null : null) ??
@@ -215,11 +359,16 @@ export function computeDealEconomics(params: {
     const hasExplicitTariff = w.carrierTariff !== null && w.carrierTariff !== undefined && String(w.carrierTariff).trim() !== "";
     const carrierTariffPerTon = hasExplicitTariff ? toNum(w.carrierTariff) : legacyTariff;
 
-    const marginPerTon = salePricePerTon - purchasePricePerTon - carrierTariffPerTon;
-    const revenue = tonnage * salePricePerTon;
+    const marginPerTon = wbSalePricePerTon - purchasePricePerTon - carrierTariffPerTon;
+    const revenue = tonnage * wbSalePricePerTon;
     const purchaseCost = tonnage * purchasePricePerTon;
     const carrierCost = tonnage * carrierTariffPerTon;
     const profit = tonnage * marginPerTon;
+    const wbCargoName =
+      w.cargoName?.trim() ||
+      purchaseSpec?.cargoName?.trim() ||
+      wbSaleSpec?.cargoName?.trim() ||
+      null;
 
     shippedOrAssignedTons += tonnage;
     if (w.status === "delivered") {
@@ -228,6 +377,76 @@ export function computeDealEconomics(params: {
     totalRevenue += revenue;
     totalPurchaseCost += purchaseCost;
     totalCarrierCost += carrierCost;
+
+    if (wbSaleSpec) {
+      let summary = saleSpecSummaryMap.get(wbSaleSpec.id);
+      if (!summary) {
+        const contract = contractsById.get(wbSaleSpec.id ? wbSaleSpec.contractId : 0);
+        const price = toNum(wbSaleSpec.pricePerUnit);
+        const plannedTons = toNum(wbSaleSpec.volumeTotal);
+        summary = {
+          specificationId: wbSaleSpec.id,
+          number: wbSaleSpec.number,
+          contractId: wbSaleSpec.contractId,
+          contractNumber: contract?.number ?? null,
+          cargoName: wbSaleSpec.cargoName?.trim() || "Зерно",
+          pricePerUnit: price,
+          plannedTons,
+          shippedTons: 0,
+          deliveredTons: 0,
+          remainingTons: plannedTons,
+          waybillCount: 0,
+          plannedRevenue: plannedTons * price,
+          actualRevenue: 0,
+          actualProfit: 0,
+          avgMarginPerTon: 0,
+          simpleMarginSum: 0,
+        };
+        saleSpecSummaryMap.set(wbSaleSpec.id, summary);
+      }
+      summary.waybillCount += 1;
+      summary.shippedTons += tonnage;
+      if (w.status === "delivered") {
+        summary.deliveredTons += tonnage;
+      }
+      summary.remainingTons = Math.max(0, summary.plannedTons - summary.shippedTons);
+      summary.actualRevenue += revenue;
+      summary.actualProfit += profit;
+      summary.simpleMarginSum += marginPerTon;
+    }
+
+    if (purchaseSpec) {
+      let pSummary = purchaseSpecSummaryMap.get(purchaseSpec.id);
+      if (!pSummary) {
+        const price = toNum(purchaseSpec.pricePerUnit);
+        const plannedTons = toNum(purchaseSpec.volumeTotal);
+        pSummary = {
+          specificationId: purchaseSpec.id,
+          number: purchaseSpec.number,
+          contractId: purchaseSpec.contractId,
+          contractNumber: purchaseContract?.number ?? null,
+          sellerId: resolvedSellerId,
+          sellerName: sellerName ?? "СХТП не указан",
+          cargoName: purchaseSpec.cargoName?.trim() || wbCargoName || "Зерно",
+          pricePerUnit: price,
+          plannedTons,
+          shippedTons: 0,
+          deliveredTons: 0,
+          remainingTons: plannedTons,
+          waybillCount: 0,
+          plannedCost: plannedTons * price,
+          actualCost: 0,
+        };
+        purchaseSpecSummaryMap.set(purchaseSpec.id, pSummary);
+      }
+      pSummary.waybillCount += 1;
+      pSummary.shippedTons += tonnage;
+      if (w.status === "delivered") {
+        pSummary.deliveredTons += tonnage;
+      }
+      pSummary.remainingTons = Math.max(0, pSummary.plannedTons - pSummary.shippedTons);
+      pSummary.actualCost += purchaseCost;
+    }
 
     if (sellerName || purchaseSpec) {
       const sKey = `${resolvedSellerId ?? sellerName ?? "unknown"}:${purchaseSpec?.id ?? "none"}`;
@@ -286,7 +505,10 @@ export function computeDealEconomics(params: {
       waybillNumber: w.number,
       status: w.status,
       tonnage,
-      salePricePerTon,
+      saleSpecificationId: wbSaleSpec?.id ?? null,
+      saleSpecificationNumber: wbSaleSpec?.number ?? null,
+      cargoName: wbCargoName,
+      salePricePerTon: wbSalePricePerTon,
       purchasePricePerTon,
       carrierTariffPerTon,
       hasCarrierTariff: hasExplicitTariff,
@@ -318,6 +540,50 @@ export function computeDealEconomics(params: {
     totalCost: c.totalCost,
   }));
 
+  const saleSpecSummaries: SaleSpecSummary[] = Array.from(saleSpecSummaryMap.values()).map((s) => ({
+    specificationId: s.specificationId,
+    number: s.number,
+    contractId: s.contractId,
+    contractNumber: s.contractNumber,
+    cargoName: s.cargoName,
+    pricePerUnit: s.pricePerUnit,
+    plannedTons: s.plannedTons,
+    shippedTons: s.shippedTons,
+    deliveredTons: s.deliveredTons,
+    remainingTons: s.remainingTons,
+    waybillCount: s.waybillCount,
+    plannedRevenue: s.plannedRevenue,
+    actualRevenue: s.actualRevenue,
+    actualProfit: s.actualProfit,
+    avgMarginPerTon:
+      s.shippedTons > 0
+        ? s.actualProfit / s.shippedTons
+        : s.waybillCount > 0
+          ? s.simpleMarginSum / s.waybillCount
+          : 0,
+  }));
+
+  const crops: string[] = [];
+  const seenCrops = new Set<string>();
+  const addCrop = (raw?: string | null) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seenCrops.has(key)) {
+      seenCrops.add(key);
+      crops.push(trimmed);
+    }
+  };
+  for (const p of effectivePurchaseSpecs) {
+    addCrop(p.cargoName);
+  }
+  for (const wb of waybillBreakdowns) {
+    addCrop(wb.cargoName);
+  }
+  for (const s of effectiveSaleSpecs) {
+    addCrop(s.cargoName);
+  }
+
   let avgPurchasePricePerTon = 0;
   let avgCarrierTariffPerTon = 0;
 
@@ -330,13 +596,27 @@ export function computeDealEconomics(params: {
     avgCarrierTariffPerTon =
       waybillBreakdowns.reduce((sum, item) => sum + item.carrierTariffPerTon, 0) / waybillBreakdowns.length;
   } else {
-    avgPurchasePricePerTon = toNum(deal.purchasePrice);
+    const pVol = effectivePurchaseSpecs.reduce((sum, p) => sum + toNum(p.volumeTotal), 0);
+    const pCost = effectivePurchaseSpecs.reduce((sum, p) => sum + toNum(p.volumeTotal) * toNum(p.pricePerUnit), 0);
+    const pPrices = effectivePurchaseSpecs.map((p) => toNum(p.pricePerUnit)).filter((val) => val > 0);
+    avgPurchasePricePerTon =
+      pVol > 0 && pCost > 0
+        ? pCost / pVol
+        : pPrices.length > 0
+          ? pPrices.reduce((sum, val) => sum + val, 0) / pPrices.length
+          : toNum(deal.purchasePrice);
     avgCarrierTariffPerTon = legacyTariff;
   }
 
-  const isAwaitingWaybills = waybillBreakdowns.length === 0 && avgPurchasePricePerTon === 0;
-  const marginPerTon = isAwaitingWaybills ? 0 : salePricePerTon - avgPurchasePricePerTon - avgCarrierTariffPerTon;
   const actualProfit = totalRevenue - totalPurchaseCost - totalCarrierCost;
+  const isAwaitingWaybills = waybillBreakdowns.length === 0 && avgPurchasePricePerTon === 0;
+  const marginPerTon = isAwaitingWaybills
+    ? 0
+    : shippedOrAssignedTons > 0
+      ? actualProfit / shippedOrAssignedTons
+      : waybillBreakdowns.length > 0
+        ? waybillBreakdowns.reduce((sum, item) => sum + item.marginPerTon, 0) / waybillBreakdowns.length
+        : salePricePerTon - avgPurchasePricePerTon - avgCarrierTariffPerTon;
   const projectedFullProfit = isAwaitingWaybills ? 0 : marginPerTon * plannedVolumeTons;
   const remainingVolumeTons = Math.max(0, plannedVolumeTons - shippedOrAssignedTons);
 
@@ -359,5 +639,8 @@ export function computeDealEconomics(params: {
     waybillBreakdowns,
     sellers: Array.from(sellerMap.values()),
     carriers,
+    saleSpecs: saleSpecSummaries,
+    purchaseSpecs: Array.from(purchaseSpecSummaryMap.values()),
+    crops,
   };
 }

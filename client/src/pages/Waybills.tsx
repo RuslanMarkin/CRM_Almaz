@@ -42,6 +42,7 @@ import {
   Search,
   Trash2,
   Truck,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -54,9 +55,17 @@ type PrintBasisKind = "sale" | "purchase" | "carriage";
 type PartyRole = "supplier" | "buyer" | "carrier" | "vehicleOwner" | "payer";
 type CounterpartyType = "legal" | "individual" | "sole_trader";
 
+export type WaybillInitialAction =
+  | { type: "edit"; waybillId: number; filterSpecId?: number | null }
+  | { type: "close"; waybillId: number; filterSpecId?: number | null }
+  | { type: "details"; waybillId: number; filterSpecId?: number | null }
+  | { type: "filter"; filterSpecId?: number | null };
+
 export interface WaybillsProps {
   createFromSpecId?: number | null;
   onCreateFromSpecHandled?: () => void;
+  initialAction?: WaybillInitialAction | null;
+  onInitialActionHandled?: () => void;
   onOpenDeal?: (dealId: number) => void;
 }
 
@@ -335,6 +344,7 @@ export default function Waybills(props: WaybillsProps = {}) {
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [specFilterId, setSpecFilterId] = useState<number | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [detailsId, setDetailsId] = useState<number | null>(null);
@@ -363,6 +373,7 @@ export default function Waybills(props: WaybillsProps = {}) {
   const { data: list, isLoading } = trpc.waybills.list.useQuery({
     search: search || undefined,
     status: statusFilter || undefined,
+    specificationId: specFilterId ?? undefined,
     counterpartyId: preselectedCounterpartyId ? parseInt(preselectedCounterpartyId) : undefined,
   });
   const { data: specifications } = trpc.specifications.list.useQuery({});
@@ -558,6 +569,37 @@ export default function Waybills(props: WaybillsProps = {}) {
   }, [props.createFromSpecId, specifications]);
 
   useEffect(() => {
+    const action = props.initialAction;
+    if (!action) return;
+    if (action.type === "filter") {
+      setSpecFilterId(action.filterSpecId ?? null);
+      props.onInitialActionHandled?.();
+      return;
+    }
+    if (action.type === "details") {
+      if (action.filterSpecId !== undefined) {
+        setSpecFilterId(action.filterSpecId ?? null);
+      }
+      setDetailsId(action.waybillId);
+      props.onInitialActionHandled?.();
+      return;
+    }
+    if (list === undefined) return;
+    if (action.filterSpecId !== undefined) {
+      setSpecFilterId(action.filterSpecId ?? null);
+    }
+    const target = list.find((w) => w.id === action.waybillId);
+    if (target) {
+      if (action.type === "edit") {
+        openEdit(target);
+      } else {
+        openClosure(target);
+      }
+    }
+    props.onInitialActionHandled?.();
+  }, [props.initialAction, list]);
+
+  useEffect(() => {
     if (!shouldAutoOpenCreate) {
       setHasAutoOpenedCreate(false);
       return;
@@ -615,7 +657,7 @@ export default function Waybills(props: WaybillsProps = {}) {
       supplierName,
       loadingAddress:
         specification.loadingAddress || seller?.loadingAddress || seller?.actualAddress || seller?.legalAddress || previous.loadingAddress,
-      cargoName: previous.cargoName || specification.cargoName || "",
+      cargoName: specification.cargoName || previous.cargoName || "",
     };
   }
 
@@ -1129,7 +1171,7 @@ export default function Waybills(props: WaybillsProps = {}) {
         </Button>
       </div>
 
-      <div className="flex gap-3 mb-4">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="relative flex-1 max-w-xs">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
@@ -1148,6 +1190,24 @@ export default function Waybills(props: WaybillsProps = {}) {
             ))}
           </SelectContent>
         </Select>
+        {specFilterId !== null && (() => {
+          const matchedSpec = specifications?.find((s) => s.specification.id === specFilterId);
+          const specLabel = matchedSpec ? `СП № ${matchedSpec.specification.number}` : `#${specFilterId}`;
+          return (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-900">
+              <span>Фильтр: {specLabel}</span>
+              <button
+                type="button"
+                onClick={() => setSpecFilterId(null)}
+                className="rounded-full p-0.5 hover:bg-emerald-100 text-emerald-800"
+                aria-label="Сбросить фильтр по спецификации"
+                title="Сбросить фильтр"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">

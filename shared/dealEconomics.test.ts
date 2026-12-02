@@ -209,4 +209,274 @@ describe("computeDealEconomics", () => {
     expect(result.sellers).toHaveLength(1);
     expect(result.sellers[0]?.sellerName).toBe("Рассвет");
   });
+
+  it("supports multiple sale specifications and multiple crops in one deal with per-spec economics", () => {
+    const saleSpecWheat: SpecLike = {
+      id: 701,
+      number: "СПП-10",
+      contractId: 1000,
+      counterpartyId: 100,
+      cargoName: "Пшеница 3 класс",
+      pricePerUnit: "17500",
+      volumeTotal: "500",
+    };
+    const saleSpecBarley: SpecLike = {
+      id: 702,
+      number: "СПП-11",
+      contractId: 1000,
+      counterpartyId: 100,
+      cargoName: "Ячмень фуражный",
+      pricePerUnit: "14500",
+      volumeTotal: "300",
+    };
+    const purchaseSpecBarley: SpecLike = {
+      id: 703,
+      number: "СПЗ-11",
+      contractId: 2002,
+      counterpartyId: 2,
+      cargoName: "Ячмень фуражный",
+      pricePerUnit: "11000",
+      volumeTotal: "300",
+    };
+
+    const multiSpecMap = new Map<number, SpecLike>([
+      [saleSpecWheat.id, saleSpecWheat],
+      [saleSpecBarley.id, saleSpecBarley],
+      [purchaseSpec1.id, purchaseSpec1],
+      [purchaseSpecBarley.id, purchaseSpecBarley],
+    ]);
+
+    const multiDeal: DealLike = {
+      id: 2,
+      number: "СД-2026/02",
+      saleSpecificationId: 701,
+      buyerId: 100,
+      plannedVolume: "800",
+    };
+
+    const waybills: WaybillEconomicsLike[] = [
+      {
+        id: 11,
+        number: "2026-011",
+        specificationId: 701,
+        contractId: 1000,
+        purchaseSpecificationId: 601,
+        purchaseContractId: 2001,
+        supplierId: 1,
+        carrierId: 10,
+        carrierTariff: "1500",
+        netWeight: "40",
+        quantity: "40",
+        status: "delivered",
+        receivedWeight: "40",
+      },
+      {
+        id: 12,
+        number: "2026-012",
+        specificationId: 702,
+        contractId: 1000,
+        purchaseSpecificationId: 703,
+        purchaseContractId: 2002,
+        supplierId: 2,
+        carrierId: 11,
+        carrierTariff: "1200",
+        netWeight: "60",
+        quantity: "60",
+        status: "in_transit",
+      },
+    ];
+
+    const result = computeDealEconomics({
+      deal: multiDeal,
+      saleSpecs: [saleSpecWheat, saleSpecBarley],
+      waybills,
+      specificationsById: multiSpecMap,
+      contractsById,
+      counterpartiesById,
+    });
+
+    // Planned totals: 500 + 300 = 800 t, planned revenue = 500*17500 + 300*14500 = 8,750,000 + 4,350,000 = 13,100,000
+    expect(result.plannedVolumeTons).toBe(800);
+    expect(result.plannedFullRevenue).toBe(13100000);
+    expect(result.salePricePerTon).toBe(13100000 / 800);
+    expect(result.crops).toEqual(["Пшеница 3 класс", "Ячмень фуражный"]);
+
+    // Waybill 1 (Wheat): 40 t * (17500 - 14000 - 1500) = 40 * 2000 = 80,000
+    // Waybill 2 (Barley): 60 t * (14500 - 11000 - 1200) = 60 * 2300 = 138,000
+    expect(result.waybillBreakdowns[0]?.saleSpecificationNumber).toBe("СПП-10");
+    expect(result.waybillBreakdowns[0]?.cargoName).toBe("Пшеница 3 класс");
+    expect(result.waybillBreakdowns[0]?.salePricePerTon).toBe(17500);
+    expect(result.waybillBreakdowns[0]?.profit).toBe(80000);
+
+    expect(result.waybillBreakdowns[1]?.saleSpecificationNumber).toBe("СПП-11");
+    expect(result.waybillBreakdowns[1]?.cargoName).toBe("Ячмень фуражный");
+    expect(result.waybillBreakdowns[1]?.salePricePerTon).toBe(14500);
+    expect(result.waybillBreakdowns[1]?.profit).toBe(138000);
+
+    expect(result.shippedOrAssignedTons).toBe(100);
+    expect(result.deliveredTons).toBe(40);
+    expect(result.remainingVolumeTons).toBe(700);
+    expect(result.totalRevenue).toBe(40 * 17500 + 60 * 14500);
+    expect(result.actualProfit).toBe(218000);
+    expect(result.marginPerTon).toBe(2180);
+
+    expect(result.saleSpecs).toHaveLength(2);
+    expect(result.saleSpecs[0]).toMatchObject({
+      specificationId: 701,
+      number: "СПП-10",
+      cargoName: "Пшеница 3 класс",
+      plannedTons: 500,
+      shippedTons: 40,
+      deliveredTons: 40,
+      remainingTons: 460,
+      waybillCount: 1,
+      actualProfit: 80000,
+      avgMarginPerTon: 2000,
+    });
+    expect(result.saleSpecs[1]).toMatchObject({
+      specificationId: 702,
+      number: "СПП-11",
+      cargoName: "Ячмень фуражный",
+      plannedTons: 300,
+      shippedTons: 60,
+      deliveredTons: 0,
+      remainingTons: 240,
+      waybillCount: 1,
+      actualProfit: 138000,
+      avgMarginPerTon: 2300,
+    });
+  });
+
+  it("supports 1 sale spec linked with multiple purchase specs on different crops (before and after TTNs)", () => {
+    const commonSaleSpec: SpecLike = {
+      id: 800,
+      number: "СПП-ОБЩ-1",
+      contractId: 1000,
+      counterpartyId: 100,
+      cargoName: "Зерновые (сборная)",
+      pricePerUnit: "17000",
+      volumeTotal: "500",
+    };
+    const pSpecWheat: SpecLike = {
+      id: 801,
+      number: "СПЗ-ПШ",
+      contractId: 2001,
+      counterpartyId: 1,
+      cargoName: "Пшеница 3 класс",
+      pricePerUnit: "13000",
+      volumeTotal: "300",
+    };
+    const pSpecBarley: SpecLike = {
+      id: 802,
+      number: "СПЗ-ЯЧ",
+      contractId: 2002,
+      counterpartyId: 2,
+      cargoName: "Ячмень фуражный",
+      pricePerUnit: "11000",
+      volumeTotal: "200",
+    };
+
+    const specsMap = new Map<number, SpecLike>([
+      [commonSaleSpec.id, commonSaleSpec],
+      [pSpecWheat.id, pSpecWheat],
+      [pSpecBarley.id, pSpecBarley],
+    ]);
+
+    const multiPurchaseDeal: DealLike = {
+      id: 3,
+      number: "СД-2026/03",
+      saleSpecificationId: 800,
+      buyerId: 100,
+      plannedVolume: "500",
+      salePrice: "17000",
+    };
+
+    // 1) Before TTNs exist: planned purchase specs give weighted purchase price & crop list
+    const beforeTtns = computeDealEconomics({
+      deal: multiPurchaseDeal,
+      saleSpecs: [commonSaleSpec],
+      purchaseSpecs: [pSpecWheat, pSpecBarley],
+      waybills: [],
+      specificationsById: specsMap,
+      contractsById,
+      counterpartiesById,
+    });
+
+    // Weighted planned purchase price: (300*13000 + 200*11000) / 500 = 6,100,000 / 500 = 12,200
+    expect(beforeTtns.isAwaitingWaybills).toBe(false);
+    expect(beforeTtns.avgPurchasePricePerTon).toBe(12200);
+    expect(beforeTtns.marginPerTon).toBe(17000 - 12200);
+    expect(beforeTtns.purchaseSpecs).toHaveLength(2);
+    expect(beforeTtns.purchaseSpecs[0]).toMatchObject({
+      specificationId: 801,
+      sellerName: "Рассвет",
+      cargoName: "Пшеница 3 класс",
+      plannedTons: 300,
+      plannedCost: 3900000,
+    });
+    expect(beforeTtns.purchaseSpecs[1]).toMatchObject({
+      specificationId: 802,
+      sellerName: "Нива",
+      cargoName: "Ячмень фуражный",
+      plannedTons: 200,
+      plannedCost: 2200000,
+    });
+    expect(beforeTtns.crops).toEqual(["Пшеница 3 класс", "Ячмень фуражный", "Зерновые (сборная)"]);
+
+    // 2) After TTNs on both purchase specs under the 1 sale spec: each TTN retains its own crop & cost
+    const waybills: WaybillEconomicsLike[] = [
+      {
+        id: 21,
+        number: "2026-021",
+        specificationId: 800,
+        contractId: 1000,
+        purchaseSpecificationId: 801,
+        purchaseContractId: 2001,
+        supplierId: 1,
+        carrierId: 10,
+        carrierTariff: "1500",
+        cargoName: "Пшеница 3 класс",
+        netWeight: "100",
+        quantity: "100",
+        status: "delivered",
+        receivedWeight: "100",
+      },
+      {
+        id: 22,
+        number: "2026-022",
+        specificationId: 800,
+        contractId: 1000,
+        purchaseSpecificationId: 802,
+        purchaseContractId: 2002,
+        supplierId: 2,
+        carrierId: 11,
+        carrierTariff: "1000",
+        cargoName: "Ячмень фуражный",
+        netWeight: "100",
+        quantity: "100",
+        status: "in_transit",
+      },
+    ];
+
+    const afterTtns = computeDealEconomics({
+      deal: multiPurchaseDeal,
+      saleSpecs: [commonSaleSpec],
+      purchaseSpecs: [pSpecWheat, pSpecBarley],
+      waybills,
+      specificationsById: specsMap,
+      contractsById,
+      counterpartiesById,
+    });
+
+    expect(afterTtns.waybillBreakdowns[0]?.cargoName).toBe("Пшеница 3 класс");
+    expect(afterTtns.waybillBreakdowns[1]?.cargoName).toBe("Ячмень фуражный");
+    // TTN1 profit: 100 * (17000 - 13000 - 1500) = 250,000
+    // TTN2 profit: 100 * (17000 - 11000 - 1000) = 500,000
+    expect(afterTtns.actualProfit).toBe(750000);
+    expect(afterTtns.marginPerTon).toBe(3750);
+    expect(afterTtns.purchaseSpecs[0]?.shippedTons).toBe(100);
+    expect(afterTtns.purchaseSpecs[0]?.remainingTons).toBe(200);
+    expect(afterTtns.purchaseSpecs[1]?.shippedTons).toBe(100);
+    expect(afterTtns.purchaseSpecs[1]?.remainingTons).toBe(100);
+  });
 });
