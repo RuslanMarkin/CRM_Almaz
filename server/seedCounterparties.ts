@@ -16,9 +16,11 @@ import {
   type InsertWaybill,
 } from "../drizzle/schema";
 import { eq, or, and, isNull } from "drizzle-orm";
+import { SERVER_CONFIG } from "./_core/config";
+import { ENV } from "./_core/env";
 
 async function main() {
-  const connectionUrl = process.env.DATABASE_URL || "mysql://root@127.0.0.1:3306/logistics_docs";
+  const connectionUrl = ENV.databaseUrl || SERVER_CONFIG.seed.defaultDatabaseUrl;
   console.log("Connecting to database:", connectionUrl.replace(/:[^:@]*@/, ":***@"));
 
   const connection = await mysql.createConnection(connectionUrl);

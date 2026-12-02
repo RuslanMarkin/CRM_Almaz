@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { API_ENDPOINTS } from "@/config/api";
+import { ATTACHMENT_UPLOAD_CONFIG } from "@/constants/defaults";
 import { trpc } from "@/lib/trpc";
 import { Download, Eye, Paperclip, Trash2, Upload } from "lucide-react";
 import { useRef } from "react";
@@ -26,8 +28,8 @@ interface ScanAttachmentsProps {
   onStagedFilesChange?: (files: StagedAttachment[]) => void;
 }
 
-const acceptedScanTypes = ".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx";
-const maxSize = 15 * 1024 * 1024;
+const acceptedScanTypes = ATTACHMENT_UPLOAD_CONFIG.ACCEPTED_EXTENSIONS;
+const maxSize = ATTACHMENT_UPLOAD_CONFIG.MAX_FILE_SIZE_BYTES;
 
 function formatFileSize(size: number) {
   if (size < 1024 * 1024) return `${Math.round(size / 1024)} КБ`;
@@ -88,8 +90,14 @@ export function ScanAttachments({
   async function handleFile(file?: File) {
     if (!file) return;
     if (!entityId && !onStagedFilesChange) return;
+    if (file.size <= 0) {
+      toast.error("Файл пустой. Выберите непустой файл");
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
     if (file.size > maxSize) {
-      toast.error("Файл слишком большой. Максимум 15 МБ");
+      toast.error(`Файл слишком большой. Максимум ${ATTACHMENT_UPLOAD_CONFIG.MAX_FILE_SIZE_MB} МБ`);
+      if (inputRef.current) inputRef.current.value = "";
       return;
     }
     try {
@@ -101,7 +109,7 @@ export function ScanAttachments({
           documentKind,
           specificationId: specificationId ?? undefined,
           fileName: file.name,
-          contentType: file.type || "application/octet-stream",
+          contentType: file.type || ATTACHMENT_UPLOAD_CONFIG.DEFAULT_CONTENT_TYPE,
           size: file.size,
           dataUrl,
         });
@@ -109,7 +117,7 @@ export function ScanAttachments({
         const newStaged: StagedAttachment = {
           id: `staged-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           fileName: file.name,
-          contentType: file.type || "application/octet-stream",
+          contentType: file.type || ATTACHMENT_UPLOAD_CONFIG.DEFAULT_CONTENT_TYPE,
           size: file.size,
           dataUrl,
         };
@@ -118,26 +126,35 @@ export function ScanAttachments({
         if (inputRef.current) inputRef.current.value = "";
       }
     } catch (error) {
+      if (inputRef.current) inputRef.current.value = "";
       const message = error instanceof Error ? error.message : "Не удалось прикрепить файл";
       toast.error(message);
     }
   }
 
-  function openAttachment(dataUrl: string, fileName: string) {
+  function openAttachment(url: string, fileName: string) {
     const win = window.open("", "_blank");
     if (!win) {
       const link = document.createElement("a");
-      link.href = dataUrl;
+      link.href = url;
       link.download = fileName;
       link.click();
       return;
     }
-    win.document.write(`<iframe src="${dataUrl}" style="border:0;width:100%;height:100vh" title="${fileName}"></iframe>`);
+    win.document.open();
+    win.document.write("<!doctype html><html><body style='margin:0'></body></html>");
     win.document.close();
+    const iframe = win.document.createElement("iframe");
+    iframe.src = url;
+    iframe.title = fileName;
+    iframe.style.border = "0";
+    iframe.style.width = "100%";
+    iframe.style.height = "100vh";
+    win.document.body.appendChild(iframe);
   }
 
-  function getAttachmentUrl(attachment: (typeof attachments)[number]) {
-    return attachment.dataUrl ?? `/api/attachments/${attachment.id}/file`;
+  function getAttachmentUrl(attachment: (typeof attachments)[number], options?: { inline?: boolean }) {
+    return attachment.dataUrl ?? API_ENDPOINTS.attachments.file(attachment.id, options);
   }
 
   const stagedCount = stagedFiles?.length ?? 0;
@@ -188,7 +205,8 @@ export function ScanAttachments({
             <p className="text-xs text-muted-foreground">Сканов пока нет</p>
           ) : (
             attachments.map((attachment) => {
-              const attachmentUrl = getAttachmentUrl(attachment);
+              const downloadUrl = getAttachmentUrl(attachment);
+              const previewUrl = getAttachmentUrl(attachment, { inline: true });
               return (
                 <div key={attachment.id} className="flex items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2">
                   <div className="min-w-0">
@@ -199,14 +217,14 @@ export function ScanAttachments({
                     <button
                       type="button"
                       className="rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
-                      onClick={() => openAttachment(attachmentUrl, attachment.fileName)}
+                      onClick={() => openAttachment(previewUrl, attachment.fileName)}
                       title="Открыть"
                     >
                       <Eye className="h-4 w-4" />
                     </button>
                     <a
                       className="rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
-                      href={attachmentUrl}
+                      href={downloadUrl}
                       download={attachment.fileName}
                       title="Скачать"
                     >
@@ -214,7 +232,8 @@ export function ScanAttachments({
                     </a>
                     <button
                       type="button"
-                      className="rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-destructive"
+                      disabled={deleteMutation.isPending}
+                      className="rounded-md p-1.5 text-muted-foreground hover:bg-background hover:text-destructive disabled:opacity-50"
                       onClick={() => deleteMutation.mutate({ id: attachment.id })}
                       title="Удалить"
                     >

@@ -1,5 +1,6 @@
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ROUTES } from "@/constants/routes";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -19,80 +20,80 @@ import { useAuth } from "./_core/hooks/useAuth";
 function Router() {
   return (
     <Switch>
-      <Route path="/">
+      <Route path={ROUTES.HOME}>
         <AgroTradePrototype initialView="dashboard" />
       </Route>
-      <Route path="/dashboard">
+      <Route path={ROUTES.DASHBOARD}>
         <AgroTradePrototype initialView="dashboard" />
       </Route>
-      <Route path="/ttn">
+      <Route path={ROUTES.TTN}>
         <AgroTradePrototype initialView="ttn" />
       </Route>
-      <Route path="/waybills">
+      <Route path={ROUTES.WAYBILLS}>
         <AgroTradePrototype initialView="ttn" />
       </Route>
-      <Route path="/contracts">
+      <Route path={ROUTES.CONTRACTS}>
         <AgroTradePrototype initialView="contracts" />
       </Route>
-      <Route path="/specifications">
+      <Route path={ROUTES.SPECIFICATIONS}>
         <AgroTradePrototype initialView="specifications" />
       </Route>
 
-      <Route path="/deals">
+      <Route path={ROUTES.DEALS}>
         <AgroTradePrototype initialView="deals" />
       </Route>
-      <Route path="/counterparties">
+      <Route path={ROUTES.COUNTERPARTIES}>
         <AgroTradePrototype initialView="contractors" />
       </Route>
-      <Route path="/contractors">
+      <Route path={ROUTES.CONTRACTORS}>
         <AgroTradePrototype initialView="contractors" />
       </Route>
-      <Route path="/counterparties/:id">
+      <Route path={ROUTES.COUNTERPARTY_DETAIL_PARAM}>
         {(params) => (
           <AgroTradePrototype initialView="contractors" initialCounterpartyId={parseInt(params.id, 10)} />
         )}
       </Route>
-      <Route path="/contractors/:id">
+      <Route path={ROUTES.CONTRACTOR_DETAIL_PARAM}>
         {(params) => (
           <AgroTradePrototype initialView="contractors" initialCounterpartyId={parseInt(params.id, 10)} />
         )}
       </Route>
-      <Route path="/legacy-counterparties">
+      <Route path={ROUTES.LEGACY_COUNTERPARTIES}>
         <AppLayout>
           <Counterparties />
         </AppLayout>
       </Route>
-      <Route path="/legacy-counterparties/:id">
+      <Route path={ROUTES.LEGACY_COUNTERPARTY_DETAIL}>
         <AppLayout>
           <CounterpartyDetail />
         </AppLayout>
       </Route>
-      <Route path="/legacy-contracts">
+      <Route path={ROUTES.LEGACY_CONTRACTS}>
         <AppLayout>
           <Contracts />
         </AppLayout>
       </Route>
-      <Route path="/legacy-specifications">
+      <Route path={ROUTES.LEGACY_SPECIFICATIONS}>
         <AppLayout>
           <Specifications />
         </AppLayout>
       </Route>
-      <Route path="/legacy-dashboard">
+      <Route path={ROUTES.LEGACY_DASHBOARD}>
         <AppLayout>
           <Dashboard />
         </AppLayout>
       </Route>
-      <Route path="/legacy-waybills">
+      <Route path={ROUTES.LEGACY_WAYBILLS}>
         <AppLayout>
           <Waybills />
         </AppLayout>
       </Route>
-      <Route path="/recycle-bin">
+      <Route path={ROUTES.RECYCLE_BIN}>
         <AppLayout>
           <RecycleBin />
         </AppLayout>
       </Route>
-      <Route path="/404" component={NotFound} />
+      <Route path={ROUTES.NOT_FOUND} component={NotFound} />
       <Route component={NotFound} />
     </Switch>
   );

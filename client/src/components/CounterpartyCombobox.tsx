@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Plus, Search, X } from "lucide-react";
 import { rankCounterpartyMatches, rankStringMatches } from "@shared/counterpartyMatcher";
+import { COMBOBOX_LIMITS, UI_FALLBACKS } from "@/constants/defaults";
+import { COUNTERPARTY_VAT_TYPES } from "@/constants/domain";
 
 export interface CounterpartyOption {
   id: number;
@@ -45,7 +47,9 @@ function getDisplayLabel(option: CounterpartyOption): string {
 }
 
 function getVatShortLabel(vatType?: string | null): string {
-  return vatType === "without_vat" ? "Без НДС" : "С НДС";
+  return vatType === "without_vat"
+    ? COUNTERPARTY_VAT_TYPES.without_vat.shortLabel
+    : COUNTERPARTY_VAT_TYPES.with_vat.shortLabel;
 }
 
 export function CounterpartyCombobox({
@@ -86,13 +90,13 @@ export function CounterpartyCombobox({
   const trimmedInput = inputValue.trim();
 
   const ranked = useMemo(
-    () => rankCounterpartyMatches(options, query, 50),
+    () => rankCounterpartyMatches(options, query, COMBOBOX_LIMITS.COUNTERPARTY_MAX_RESULTS),
     [options, query],
   );
 
   const exactMatchInAll = useMemo(() => {
     if (!trimmedInput) return null;
-    const allRanked = rankCounterpartyMatches(options, trimmedInput, 5);
+    const allRanked = rankCounterpartyMatches(options, trimmedInput, COMBOBOX_LIMITS.EXACT_CHECK_LIMIT);
     return allRanked.find((entry) => entry.exactMatch) ?? null;
   }, [options, trimmedInput]);
 
@@ -496,7 +500,7 @@ export function CarrierCombobox({
 
   const trimmedValue = value.trim();
   const ranked = useMemo(
-    () => rankCounterpartyMatches(options, value, 50),
+    () => rankCounterpartyMatches(options, value, COMBOBOX_LIMITS.COUNTERPARTY_MAX_RESULTS),
     [options, value],
   );
 
@@ -753,7 +757,7 @@ interface CropComboboxProps {
 export function CropCombobox({
   value,
   options,
-  placeholder = "Например, Пшеница 3 класс",
+  placeholder = UI_FALLBACKS.CROP_PLACEHOLDER,
   onChange,
 }: CropComboboxProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -766,13 +770,13 @@ export function CropCombobox({
   const trimmedValue = value.trim();
 
   const ranked = useMemo(
-    () => rankStringMatches(options, query, 30),
+    () => rankStringMatches(options, query, COMBOBOX_LIMITS.CROP_MAX_RESULTS),
     [options, query],
   );
 
   const exactInAll = useMemo(() => {
     if (!trimmedValue) return null;
-    return rankStringMatches(options, trimmedValue, 5).find((entry) => entry.exactMatch) ?? null;
+    return rankStringMatches(options, trimmedValue, COMBOBOX_LIMITS.EXACT_CHECK_LIMIT).find((entry) => entry.exactMatch) ?? null;
   }, [options, trimmedValue]);
 
   const showManualOption = hasTyped && trimmedValue.length > 0 && !exactInAll;

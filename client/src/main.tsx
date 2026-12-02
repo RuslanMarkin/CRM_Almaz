@@ -1,3 +1,4 @@
+import { QUERY_REFETCH_INTERVAL_MS, TRPC_ENDPOINT } from "@/config/api";
 import { trpc } from "@/lib/trpc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink } from "@trpc/client";
@@ -9,7 +10,7 @@ import "./index.css";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      refetchInterval: 10_000,
+      refetchInterval: QUERY_REFETCH_INTERVAL_MS,
       refetchOnWindowFocus: true,
     },
   },
@@ -18,7 +19,7 @@ const queryClient = new QueryClient({
 const trpcClient = trpc.createClient({
   links: [
     httpBatchLink({
-      url: "/api/trpc",
+      url: TRPC_ENDPOINT,
       transformer: superjson,
       fetch(input, init) {
         return globalThis.fetch(input, {

@@ -1,3 +1,5 @@
+import { DEFAULT_CARGO_NAME, type ContractKind } from "./const";
+
 export interface DealLike {
   id: number;
   number: string;
@@ -32,7 +34,7 @@ export interface ContractLike {
   id: number;
   number: string;
   counterpartyId: number;
-  contractKind?: "purchase" | "sale" | "carriage" | string | null;
+  contractKind?: ContractKind | string | null;
 }
 
 export interface CounterpartyLike {
@@ -278,7 +280,7 @@ export function computeDealEconomics(params: {
       number: s.number,
       contractId: s.contractId,
       contractNumber: contract?.number ?? null,
-      cargoName: s.cargoName?.trim() || "Зерно",
+      cargoName: s.cargoName?.trim() || DEFAULT_CARGO_NAME,
       pricePerUnit: price,
       plannedTons,
       shippedTons: 0,
@@ -307,7 +309,7 @@ export function computeDealEconomics(params: {
       contractNumber: contract?.number ?? null,
       sellerId,
       sellerName,
-      cargoName: p.cargoName?.trim() || "Зерно",
+      cargoName: p.cargoName?.trim() || DEFAULT_CARGO_NAME,
       pricePerUnit: price,
       plannedTons,
       shippedTons: 0,
@@ -389,7 +391,7 @@ export function computeDealEconomics(params: {
           number: wbSaleSpec.number,
           contractId: wbSaleSpec.contractId,
           contractNumber: contract?.number ?? null,
-          cargoName: wbSaleSpec.cargoName?.trim() || "Зерно",
+          cargoName: wbSaleSpec.cargoName?.trim() || DEFAULT_CARGO_NAME,
           pricePerUnit: price,
           plannedTons,
           shippedTons: 0,
@@ -427,7 +429,7 @@ export function computeDealEconomics(params: {
           contractNumber: purchaseContract?.number ?? null,
           sellerId: resolvedSellerId,
           sellerName: sellerName ?? "СХТП не указан",
-          cargoName: purchaseSpec.cargoName?.trim() || wbCargoName || "Зерно",
+          cargoName: purchaseSpec.cargoName?.trim() || wbCargoName || DEFAULT_CARGO_NAME,
           pricePerUnit: price,
           plannedTons,
           shippedTons: 0,

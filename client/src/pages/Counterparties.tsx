@@ -1,5 +1,14 @@
+import {
+  BANK_LOOKUP_SOURCE_LABELS,
+  COUNTERPARTY_ROLE_LABELS,
+  PARTY_LOOKUP_SOURCE_LABELS,
+  PARTY_LOOKUP_STATUS_LABELS,
+  type CounterpartyOrgType,
+  type CounterpartyRole,
+} from "@/constants/domain";
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
-import { COUNTERPARTY_TYPES, formatDate, cn } from "@/lib/utils";
+import { COUNTERPARTY_TYPES, formatDate } from "@/lib/utils";
 import { COUNTERPARTY_STATUSES, type CounterpartyStatus } from "@shared/counterpartyStatus";
 import { COUNTERPARTY_VAT_TYPES, type CounterpartyVatType } from "@shared/counterpartyVat";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -28,13 +37,10 @@ import { Link, useSearch } from "wouter";
 import { useBankLookup } from "@/hooks/useBankLookup";
 import { usePartyLookup, type PartyLookupResult } from "@/hooks/usePartyLookup";
 
-type CPType = "legal" | "individual" | "sole_trader";
-type CounterpartyRole = "seller" | "buyer" | "carrier";
-
 interface FormState {
   name: string;
   shortName: string;
-  type: CPType;
+  type: CounterpartyOrgType;
   businessRole: CounterpartyRole;
   vatType: CounterpartyVatType;
   status: CounterpartyStatus;
@@ -214,7 +220,7 @@ export default function Counterparties() {
     setForm({
       name: (cp as any).name ?? "",
       shortName: (cp as any).shortName ?? "",
-      type: ((cp as any).type ?? "legal") as CPType,
+      type: ((cp as any).type ?? "legal") as CounterpartyOrgType,
       businessRole: ((cp as any).businessRole ?? "seller") as CounterpartyRole,
       vatType: (((cp as any).vatType === "without_vat" ? "without_vat" : "with_vat")) as CounterpartyVatType,
       status: ((cp as any).status ?? "normal") as CounterpartyStatus,
@@ -322,7 +328,7 @@ export default function Counterparties() {
               {list.map((cp) => (
                 <tr key={cp.id} className="hover:bg-muted/20 transition-colors group">
                   <td className="px-4 py-3">
-                    <Link href={`/counterparties/${cp.id}`} className="flex items-center gap-2 group/link">
+                    <Link href={ROUTES.counterpartyDetail(cp.id)} className="flex items-center gap-2 group/link">
                         <div className="w-8 h-8 bg-indigo-100 rounded-lg flex items-center justify-center flex-shrink-0">
                           <Building2 className="w-4 h-4 text-indigo-600" />
                         </div>
@@ -343,11 +349,13 @@ export default function Counterparties() {
                     <span
                       className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border ml-2 ${
                         cp.vatType === "without_vat"
-                          ? "bg-amber-100 text-amber-800 border-amber-200"
-                          : "bg-blue-100 text-blue-800 border-blue-200"
+                          ? COUNTERPARTY_VAT_TYPES.without_vat.badgeColor
+                          : COUNTERPARTY_VAT_TYPES.with_vat.badgeColor
                       }`}
                     >
-                      {cp.vatType === "without_vat" ? "Без НДС" : "С НДС"}
+                      {cp.vatType === "without_vat"
+                        ? COUNTERPARTY_VAT_TYPES.without_vat.shortLabel
+                        : COUNTERPARTY_VAT_TYPES.with_vat.shortLabel}
                     </span>
                   </td>
                   <td className="px-4 py-3 hidden lg:table-cell">
@@ -380,7 +388,7 @@ export default function Counterparties() {
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                      <Link href={`/counterparties/${cp.id}`} className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors">
+                      <Link href={ROUTES.counterpartyDetail(cp.id)} className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors">
                           <ChevronRight className="w-3.5 h-3.5" />
                       </Link>
                     </div>
@@ -412,14 +420,14 @@ export default function Counterparties() {
               </div>
               <div>
                 <Label>Тип</Label>
-                <Select value={form.type} onValueChange={(v) => setForm((p) => ({ ...p, type: v as CPType }))}>
+                <Select value={form.type} onValueChange={(v) => setForm((p) => ({ ...p, type: v as CounterpartyOrgType }))}>
                   <SelectTrigger className="mt-1">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="legal">ООО / АО / ПАО</SelectItem>
-                    <SelectItem value="individual">Физическое лицо</SelectItem>
-                    <SelectItem value="sole_trader">ИП</SelectItem>
+                    {Object.entries(COUNTERPARTY_TYPES).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -428,9 +436,9 @@ export default function Counterparties() {
                 <Select value={form.businessRole} onValueChange={(v) => setForm((p) => ({ ...p, businessRole: v as CounterpartyRole }))}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="seller">Продавец</SelectItem>
-                    <SelectItem value="buyer">Покупатель</SelectItem>
-                    <SelectItem value="carrier">Перевозчик</SelectItem>
+                    {Object.entries(COUNTERPARTY_ROLE_LABELS).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -439,8 +447,9 @@ export default function Counterparties() {
                 <Select value={form.vatType} onValueChange={(v) => setForm((p) => ({ ...p, vatType: v as CounterpartyVatType }))}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="with_vat">С НДС (ОСНО)</SelectItem>
-                    <SelectItem value="without_vat">Без НДС (УСН)</SelectItem>
+                    {Object.entries(COUNTERPARTY_VAT_TYPES).map(([value, vat]) => (
+                      <SelectItem key={value} value={value}>{vat.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -509,12 +518,12 @@ export default function Counterparties() {
                       {partyInfo.representativeName ? <span className="ml-2 text-muted-foreground">· {partyInfo.representativeName}</span> : null}
                       {partyInfo.status && partyInfo.status !== "ACTIVE" ? (
                         <span className="ml-2 text-red-700 font-semibold">
-                          · {partyInfo.status === "LIQUIDATED" ? "ликвидирована" : partyInfo.status === "LIQUIDATING" ? "ликвидация" : partyInfo.status === "BANKRUPT" ? "банкротство" : "реорганизация"}
+                          · {PARTY_LOOKUP_STATUS_LABELS[partyInfo.status] ?? partyInfo.status}
                         </span>
                       ) : null}
                     </div>
                     <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-black/5">
-                      {partyInfo.source === "dadata" ? "DaData API" : partyInfo.source === "egrul" ? "ЕГРЮЛ ФНС" : "Справочник ИНН"}
+                      {PARTY_LOOKUP_SOURCE_LABELS[partyInfo.source]}
                     </span>
                   </div>
                 )}
@@ -593,7 +602,7 @@ export default function Counterparties() {
                       {bankInfo.city ? <span className="ml-2 text-muted-foreground">· {bankInfo.city}</span> : null}
                     </div>
                     <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-black/5">
-                      {bankInfo.source === "dadata" ? "DaData API" : "Справочник БИК"}
+                      {BANK_LOOKUP_SOURCE_LABELS[bankInfo.source]}
                     </span>
                   </div>
                 )}

@@ -1,3 +1,12 @@
+import {
+  DEFAULT_CURRENCY,
+  DEFAULT_VAT_RATE,
+  DEFAULT_WEIGHT_UNIT,
+  VAT_RATE_PRESETS,
+  toIsoDateInput,
+} from "@/constants/defaults";
+import { type SpecStatus } from "@/constants/domain";
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
 import { SPEC_STATUSES, formatDate, formatCurrency, formatVolume } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -32,8 +41,6 @@ import { toast } from "sonner";
 import { Link, useSearch } from "wouter";
 import type { CreatedSpecificationPayload } from "@shared/dealDeskPrefill";
 
-type SpecStatus = "draft" | "active" | "completed" | "cancelled";
-
 export interface SpecificationsProps {
   onOpenDeal?: (dealId: number) => void;
   onCreateWaybillFromSpec?: (specId: number) => void;
@@ -67,15 +74,15 @@ const emptyForm: FormState = {
   unloadingAddress: "",
   cargoName: "",
   pricePerUnit: "",
-  unit: "т",
-  currency: "RUB",
+  unit: DEFAULT_WEIGHT_UNIT,
+  currency: DEFAULT_CURRENCY,
   volumeTotal: "",
   volumeShipped: "0",
   startDate: "",
   endDate: "",
   status: "draft",
   notes: "",
-  vatRate: "10",
+  vatRate: DEFAULT_VAT_RATE,
 };
 
 export default function Specifications(props: SpecificationsProps = {}) {
@@ -190,15 +197,15 @@ export default function Specifications(props: SpecificationsProps = {}) {
       unloadingAddress: s.unloadingAddress ?? "",
       cargoName: s.cargoName ?? "",
       pricePerUnit: s.pricePerUnit ?? "",
-      unit: s.unit ?? "т",
-      currency: s.currency ?? "RUB",
+      unit: s.unit ?? DEFAULT_WEIGHT_UNIT,
+      currency: s.currency ?? DEFAULT_CURRENCY,
       volumeTotal: s.volumeTotal ?? "",
       volumeShipped: s.volumeShipped ?? "0",
-      startDate: s.startDate ? new Date(s.startDate).toISOString().split("T")[0] : "",
-      endDate: s.endDate ? new Date(s.endDate).toISOString().split("T")[0] : "",
+      startDate: toIsoDateInput(s.startDate),
+      endDate: toIsoDateInput(s.endDate),
       status: s.status ?? "draft",
       notes: s.notes ?? "",
-      vatRate: s.vatRate ?? "10",
+      vatRate: s.vatRate ?? DEFAULT_VAT_RATE,
     });
     setDialogOpen(true);
   }
@@ -216,7 +223,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
       endDate: form.endDate ? new Date(form.endDate) : undefined,
       pricePerUnit: form.pricePerUnit || undefined,
       volumeTotal: form.volumeTotal || undefined,
-      vatRate: form.vatRate || "10",
+      vatRate: form.vatRate || DEFAULT_VAT_RATE,
     };
     if (editId) {
       updateMutation.mutate({ id: editId, data });
@@ -435,7 +442,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
                     </td>
                     <td className="px-4 py-3 hidden md:table-cell">
                       {cp ? (
-                        <Link href={`/counterparties/${cp.id}`} className="text-sm text-foreground hover:text-primary transition-colors">
+                        <Link href={ROUTES.counterpartyDetail(cp.id)} className="text-sm text-foreground hover:text-primary transition-colors">
                             {cp.shortName ?? cp.name}
                         </Link>
                       ) : <span className="text-muted-foreground">—</span>}
@@ -528,7 +535,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
                                 if (props.onOpenDeal) {
                                   props.onOpenDeal(linkedDeal.id);
                                 } else {
-                                  window.location.href = "/deals";
+                                  window.location.href = ROUTES.DEALS;
                                 }
                               }}
                             >
@@ -589,7 +596,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
                               if (props.onCreateWaybillFromSpec) {
                                 props.onCreateWaybillFromSpec(spec.id);
                               } else {
-                                window.location.href = `/ttn?specificationId=${spec.id}&create=1`;
+                                window.location.href = `${ROUTES.TTN}?specificationId=${spec.id}&create=1`;
                               }
                             }}
                           >
@@ -609,7 +616,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
                                 if (props.onOpenDeal) {
                                   props.onOpenDeal(linkedDeal.id);
                                 } else {
-                                  window.location.href = "/deals";
+                                  window.location.href = ROUTES.DEALS;
                                 }
                               }}
                             >
@@ -796,13 +803,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {[
-                      { label: "Без НДС (0%)", value: "0" },
-                      { label: "5%", value: "5" },
-                      { label: "10%", value: "10" },
-                      { label: "20%", value: "20" },
-                      { label: "22%", value: "22" },
-                    ].map((rate) => (
+                    {VAT_RATE_PRESETS.map((rate) => (
                       <button
                         type="button"
                         key={rate.value}

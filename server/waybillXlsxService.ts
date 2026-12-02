@@ -3,7 +3,9 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { promisify } from "util";
 import zlib from "zlib";
+import { DEFAULT_LOCALE, DEFAULT_PACKAGE_TYPE } from "@shared/const";
 import type { Counterparty } from "../drizzle/schema";
+import { SERVER_CONFIG } from "./_core/config";
 import { resolveWaybillPrintBasis, type WaybillPrintData } from "./waybillPrintService";
 
 const inflateRawAsync = promisify(zlib.inflateRaw);
@@ -31,14 +33,15 @@ function getDirname(): string {
 
 function getTemplatePath(): string {
   const baseDir = getDirname();
+  const templateFile = SERVER_CONFIG.downloads.waybillXlsxTemplateFile;
   const candidates = [
-    path.join(process.cwd(), "server", "templates", "ttn-waybill-template.xlsx"),
-    path.join(baseDir, "..", "server", "templates", "ttn-waybill-template.xlsx"),
-    path.join(baseDir, "server", "templates", "ttn-waybill-template.xlsx"),
-    path.join(baseDir, "templates", "ttn-waybill-template.xlsx"),
-    path.join(process.cwd(), "dist", "templates", "ttn-waybill-template.xlsx"),
-    path.join(process.cwd(), "templates", "ttn-waybill-template.xlsx"),
-    path.resolve("server/templates/ttn-waybill-template.xlsx"),
+    path.join(process.cwd(), "server", "templates", templateFile),
+    path.join(baseDir, "..", "server", "templates", templateFile),
+    path.join(baseDir, "server", "templates", templateFile),
+    path.join(baseDir, "templates", templateFile),
+    path.join(process.cwd(), "dist", "templates", templateFile),
+    path.join(process.cwd(), "templates", templateFile),
+    path.resolve(`server/templates/${templateFile}`),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -302,7 +305,7 @@ function formatDateParts(value: Date | string | null | undefined): {
   return {
     day: String(date.getDate()).padStart(2, "0"),
     month: String(date.getMonth() + 1).padStart(2, "0"),
-    monthName: new Intl.DateTimeFormat("ru-RU", { month: "long" }).format(date),
+    monthName: new Intl.DateTimeFormat(DEFAULT_LOCALE, { month: "long" }).format(date),
     century: year.slice(0, 2),
     yearSuffix: year.slice(2),
     year,
@@ -312,14 +315,14 @@ function formatDateParts(value: Date | string | null | undefined): {
 function formatDate(value: Date | string | null | undefined): string {
   const date = value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("ru-RU");
+  return date.toLocaleDateString(DEFAULT_LOCALE);
 }
 
 function formatNumber(value: string | number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || value === "") return "";
   const number = Number(value);
   if (!Number.isFinite(number)) return String(value);
-  return new Intl.NumberFormat("ru-RU", {
+  return new Intl.NumberFormat(DEFAULT_LOCALE, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(number);
@@ -415,7 +418,7 @@ function updateSheet1(xml: string, data: WaybillPrintData): string {
     M39: waybill.cargoGrade,
     AV39: formatNumber(waybill.impurityPercent),
     CE39: formatNumber(waybill.moisturePercent),
-    U45: waybill.packageType || "н/у",
+    U45: waybill.packageType || DEFAULT_PACKAGE_TYPE,
     AB45: "",
     AK45: waybill.cargoClass,
     AS45: "",
@@ -441,7 +444,7 @@ function updateSheet2(xml: string, data: WaybillPrintData): string {
   const { waybill } = data;
   const values: Record<string, unknown> = {
     O15: waybill.supplierName,
-    AI15: "механический",
+    AI15: SERVER_CONFIG.downloads.waybillDefaultLoadingMethod,
     O16: waybill.buyerName,
   };
 

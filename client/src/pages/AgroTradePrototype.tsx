@@ -1,5 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScanAttachments } from "@/components/ScanAttachments";
+import { API_ENDPOINTS } from "@/config/api";
+import {
+  DEFAULT_AUTHORITY_BASIS,
+  DEFAULT_CURRENCY,
+  DEFAULT_DEAL_CARRIER_TARIFF,
+  DEFAULT_ORGANIZATION_NAME,
+  DEFAULT_SPEC_NEXT_NUMBER,
+  DEFAULT_VAT_RATE,
+  UI_FALLBACKS,
+  WEIGHT_TOLERANCE_TONS,
+  toIsoDateInput,
+} from "@/constants/defaults";
+import {
+  BANK_LOOKUP_SOURCE_LABELS,
+  CONTRACT_KIND_LABELS,
+  CONTRACT_STATUSES,
+  COUNTERPARTY_ROLE_LABELS,
+  COUNTERPARTY_TYPES,
+  DEAL_STAGE_STATE_LABELS,
+  DEAL_STATUS_LABELS,
+  PARTY_LOOKUP_SOURCE_LABELS,
+  PARTY_LOOKUP_STATUS_LABELS,
+  SPEC_STATUSES,
+  WAYBILL_STATUSES,
+  type CounterpartyRole,
+  type DealStatus,
+} from "@/constants/domain";
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
 import { COUNTERPARTY_STATUSES, COUNTERPARTY_STATUS_VALUES, type CounterpartyStatus } from "@shared/counterpartyStatus";
 import { COUNTERPARTY_VAT_TYPES, type CounterpartyVatType } from "@shared/counterpartyVat";
@@ -24,10 +52,6 @@ type ViewKey =
   | "contractors"
   | "contracts"
   | "specifications"
-  | "logistics"
-  | "receivables"
-  | "bank"
-  | "ai-agent"
   | "ttn";
 
 interface AgroTradePrototypeProps {
@@ -35,7 +59,6 @@ interface AgroTradePrototypeProps {
   initialCounterpartyId?: number;
 }
 
-type CounterpartyRole = "seller" | "buyer" | "carrier";
 type CounterpartyTab = "all" | CounterpartyRole;
 type CounterpartyFormState = {
   name: string;
@@ -85,31 +108,6 @@ type OrganizationFormState = {
   email: string;
 };
 
-type DealStatus = "planning" | "active" | "closing" | "completed" | "cancelled";
-type DealFormState = {
-  number: string;
-  sellerId: string;
-  buyerId: string;
-  carrierId: string;
-  cargoName: string;
-  cargoGrade: string;
-  plannedVolume: string;
-  purchasePrice: string;
-  salePrice: string;
-  currency: string;
-  startDate: string;
-  endDate: string;
-  status: DealStatus;
-  notes: string;
-  specificationIds: number[];
-};
-
-const roleLabels: Record<CounterpartyRole, string> = {
-  seller: "Продавец",
-  buyer: "Покупатель",
-  carrier: "Перевозчик",
-};
-
 const emptyCounterpartyForm: CounterpartyFormState = {
   name: "",
   shortName: "",
@@ -129,7 +127,7 @@ const emptyCounterpartyForm: CounterpartyFormState = {
   loadingAddress: "",
   representativeName: "",
   representativePosition: "",
-  authorityBasis: "Устав",
+  authorityBasis: DEFAULT_AUTHORITY_BASIS,
   bankName: "",
   bankBik: "",
   bankAccount: "",
@@ -140,8 +138,8 @@ const emptyCounterpartyForm: CounterpartyFormState = {
 };
 
 const emptyOrganizationForm: OrganizationFormState = {
-  name: "Алмаз Агро",
-  shortName: "Алмаз Агро",
+  name: DEFAULT_ORGANIZATION_NAME,
+  shortName: DEFAULT_ORGANIZATION_NAME,
   inn: "",
   kpp: "",
   ogrn: "",
@@ -149,7 +147,7 @@ const emptyOrganizationForm: OrganizationFormState = {
   postalAddress: "",
   representativeName: "",
   representativePosition: "",
-  authorityBasis: "Устав",
+  authorityBasis: DEFAULT_AUTHORITY_BASIS,
   bankName: "",
   bankBik: "",
   bankAccount: "",
@@ -158,23 +156,11 @@ const emptyOrganizationForm: OrganizationFormState = {
   email: "",
 };
 
-const emptyDealForm: DealFormState = {
-  number: "",
-  sellerId: "",
-  buyerId: "",
-  carrierId: "",
-  cargoName: "",
-  cargoGrade: "",
-  plannedVolume: "",
-  purchasePrice: "",
-  salePrice: "",
-  currency: "RUB",
-  startDate: "",
-  endDate: "",
-  status: "planning",
-  notes: "",
-  specificationIds: [],
-};
+const TARIFF_NOTE_PREFIX_RE = /^Тариф перевозки:\s*\d+(?:\.\d+)?\s*₽\/т\.?\s*/i;
+
+function stripTariffNotePrefix(notes?: string | null): string {
+  return (notes ?? "").replace(TARIFF_NOTE_PREFIX_RE, "").trim();
+}
 
 function toCounterpartyForm(counterparty: Partial<Record<keyof CounterpartyFormState, string | null>>): CounterpartyFormState {
   const form = {
@@ -212,7 +198,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   const [organizationFormOpen, setOrganizationFormOpen] = useState(false);
   const [editingCounterpartyId, setEditingCounterpartyId] = useState<number | null>(null);
   const [selectedDealId, setSelectedDealId] = useState<number | null>(null);
-  const [dealFormOpen, setDealFormOpen] = useState(false);
   const [dealDeskOpen, setDealDeskOpen] = useState(false);
   const [dealDeskInitial, setDealDeskInitial] = useState<any>(undefined);
   const [dealDeskSaving, setDealDeskSaving] = useState(false);
@@ -228,7 +213,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
   const [pendingWaybillAction, setPendingWaybillAction] = useState<WaybillInitialAction | null>(null);
   const [counterpartyForm, setCounterpartyForm] = useState<CounterpartyFormState>(emptyCounterpartyForm);
   const [organizationForm, setOrganizationForm] = useState<OrganizationFormState>(emptyOrganizationForm);
-  const [dealForm, setDealForm] = useState<DealFormState>(emptyDealForm);
   const utils = trpc.useUtils();
   const { data: contracts = [] } = trpc.contracts.list.useQuery({});
   const { data: dealRecords = [], isLoading: dealsLoading } = trpc.deals.list.useQuery({});
@@ -243,7 +227,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
   const [specModalOpen, setSpecModalOpen] = useState(false);
   const [specModalContract, setSpecModalContract] = useState<ContractRef | null>(null);
-  const [specModalNextNumber, setSpecModalNextNumber] = useState<string>("1");
+  const [specModalNextNumber, setSpecModalNextNumber] = useState<string>(DEFAULT_SPEC_NEXT_NUMBER);
   const [specModalEditing, setSpecModalEditing] = useState<SpecEditingData | null>(null);
   const [specFilterTabs, setSpecFilterTabs] = useState<Record<number, "all" | "active" | "past">>({});
   const [attachSpecIdInDealCard, setAttachSpecIdInDealCard] = useState<string>("");
@@ -289,7 +273,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       setCounterpartyForm(emptyCounterpartyForm);
       if (counterparty?.id) {
         setSelectedCounterpartyId(counterparty.id);
-        window.history.pushState(null, "", `/counterparties/${counterparty.id}`);
+        window.history.pushState(null, "", ROUTES.counterpartyDetail(counterparty.id));
       }
       toast.success("Контрагент добавлен");
     },
@@ -363,7 +347,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       setSelectedDealId((prev) => (prev === variables.id ? null : prev));
       if (editingDealId === variables.id) {
         setDealDeskOpen(false);
-        setDealFormOpen(false);
         setEditingDealId(null);
       }
       toast.success("Сделка удалена");
@@ -438,7 +421,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
             notes: spec.notes,
             loadingAddress: spec.loadingAddress,
             unloadingAddress: spec.unloadingAddress,
-            vatRate: (spec as any).vatRate ?? "10",
+            vatRate: (spec as any).vatRate ?? DEFAULT_VAT_RATE,
           });
         } else {
           setSelectedDealId(null);
@@ -468,7 +451,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         setSelectedDealId(null);
         showView("contractors");
         setSelectedCounterpartyId(action.counterpartyId);
-        window.history.pushState(null, "", `/counterparties/${action.counterpartyId}`);
+        window.history.pushState(null, "", ROUTES.counterpartyDetail(action.counterpartyId));
         return;
       case "create_waybill_from_spec":
         handleCreateWaybillFromSpec(action.specificationId);
@@ -505,7 +488,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
   function showView(view: ViewKey) {
     setActiveView(view);
-    const path = view === "dashboard" ? "/dashboard" : view === "contractors" ? "/counterparties" : `/${view}`;
+    const path = view === "dashboard" ? ROUTES.DASHBOARD : view === "contractors" ? ROUTES.COUNTERPARTIES : `/${view}`;
     if (window.location.pathname !== path) {
       window.history.pushState(null, "", path);
     }
@@ -513,8 +496,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
 
   function closeCounterpartyDialog() {
     setSelectedCounterpartyId(null);
-    if (window.location.pathname.startsWith("/counterparties/") || window.location.pathname.startsWith("/contractors/")) {
-      window.history.pushState(null, "", "/counterparties");
+    if (window.location.pathname.startsWith(`${ROUTES.COUNTERPARTIES}/`) || window.location.pathname.startsWith(`${ROUTES.CONTRACTORS}/`)) {
+      window.history.pushState(null, "", ROUTES.COUNTERPARTIES);
     }
   }
 
@@ -527,8 +510,13 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         setSelectedCounterpartyId(parseInt(matchDetail[1], 10));
         return;
       }
+      setSelectedCounterpartyId(null);
       const raw = pathname.replace(/^\//, "");
-      const p = (raw === "counterparties" ? "contractors" : raw) as ViewKey;
+      if (raw === "") {
+        setActiveView("dashboard");
+        return;
+      }
+      const p = (raw === "counterparties" ? "contractors" : raw === "waybills" ? "ttn" : raw) as ViewKey;
       if (p && navItems.some((item) => item.key === p)) {
         setActiveView(p);
       }
@@ -660,7 +648,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     const weightProblemWaybill = linkedWaybills.find((waybill) => (
       waybill.status === "delivered" && (
         waybill.dispatchedWeight === null || waybill.receivedWeight === null ||
-        Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > 0.001
+        Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > WEIGHT_TOLERANCE_TONS
       )
     )) ?? null;
     const weightProblem = Boolean(weightProblemWaybill);
@@ -799,7 +787,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     const delivered = waybills.filter((waybill) => waybill.status === "delivered");
     const weightIssues = delivered.filter((waybill) => {
       if (waybill.dispatchedWeight === null || waybill.receivedWeight === null) return true;
-      return Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > 0.001;
+      return Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > WEIGHT_TOLERANCE_TONS;
     });
     const documentedWeightDifferences = delivered.filter(
       (waybill) => waybill.dispatchedWeight !== null && waybill.receivedWeight !== null,
@@ -848,12 +836,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     setCounterpartyFormOpen(true);
   }
 
-  function openCreateDeal() {
-    setEditingDealId(null);
-    setDealDeskInitial(undefined);
-    setDealDeskOpen(true);
-  }
-
   function openDealDeskFromSpecification(created: CreatedSpecificationPayload) {
     const contract = contractsById.get(created.contractId);
     const party = counterpartiesById.get(created.counterpartyId);
@@ -873,7 +855,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     const deal = model.deal;
     setEditingDealId(deal.id);
     const tariffMatch = deal.notes?.match(/Тариф перевозки:\s*(\d+(?:\.\d+)?)/i);
-    const carrierTariff = tariffMatch ? tariffMatch[1] : "1500";
+    const carrierTariff = tariffMatch ? tariffMatch[1] : DEFAULT_DEAL_CARRIER_TARIFF;
 
     const carrierIds: string[] = [];
     if (deal.carrierIds) {
@@ -898,11 +880,11 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       purchasePrice: deal.purchasePrice ?? "",
       salePrice: deal.salePrice ?? "",
       carrierTariff,
-      currency: deal.currency ?? "RUB",
-      startDate: deal.startDate ? new Date(deal.startDate).toISOString().split("T")[0] : "",
-      endDate: deal.endDate ? new Date(deal.endDate).toISOString().split("T")[0] : "",
+      currency: deal.currency ?? DEFAULT_CURRENCY,
+      startDate: toIsoDateInput(deal.startDate),
+      endDate: toIsoDateInput(deal.endDate),
       status: deal.status,
-      notes: deal.notes ?? "",
+      notes: stripTariffNotePrefix(deal.notes),
       specificationIds: model.linkedSpecifications.map((item) => item.specification.id),
     });
     setSelectedDealId(null);
@@ -999,6 +981,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
               return kind === "sale";
             });
 
+      const cleanNotes = stripTariffNotePrefix(params.deal.notes);
       const dealData = {
         number: normalizedDealNumber,
         ...(editingDealId || firstSaleSpecId
@@ -1018,8 +1001,8 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         endDate: params.deal.endDate ? new Date(params.deal.endDate) : undefined,
         status: params.deal.status,
         notes: params.carrierTariff
-          ? `Тариф перевозки: ${params.carrierTariff} ₽/т. ${params.deal.notes || ""}`.trim()
-          : params.deal.notes,
+          ? `Тариф перевозки: ${params.carrierTariff} ₽/т.${cleanNotes ? ` ${cleanNotes}` : ""}`.trim()
+          : cleanNotes || undefined,
       };
 
       const saved = editingDealId
@@ -1184,43 +1167,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     })));
   }
 
-  async function submitDeal() {
-    if (!dealForm.number.trim() || !dealForm.sellerId || !dealForm.buyerId || !dealForm.cargoName.trim()) {
-      toast.error("Укажите номер, продавца, покупателя и товар");
-      return;
-    }
-    const data = {
-      number: dealForm.number.trim(),
-      sellerId: Number(dealForm.sellerId),
-      buyerId: Number(dealForm.buyerId),
-      carrierId: dealForm.carrierId ? Number(dealForm.carrierId) : null,
-      cargoName: dealForm.cargoName.trim(),
-      cargoGrade: dealForm.cargoGrade || undefined,
-      plannedVolume: dealForm.plannedVolume || undefined,
-      purchasePrice: dealForm.purchasePrice || undefined,
-      salePrice: dealForm.salePrice || undefined,
-      currency: dealForm.currency,
-      startDate: dealForm.startDate ? new Date(dealForm.startDate) : undefined,
-      endDate: dealForm.endDate ? new Date(dealForm.endDate) : undefined,
-      status: dealForm.status,
-      notes: dealForm.notes || undefined,
-    };
-    try {
-      const saved = editingDealId
-        ? await updateDeal.mutateAsync({ id: editingDealId, data })
-        : await createDeal.mutateAsync(data);
-      if (!saved) throw new Error("Не удалось сохранить сделку");
-      await syncDealSpecifications(saved.id, dealForm.specificationIds);
-      await Promise.all([utils.deals.list.invalidate(), utils.specifications.list.invalidate()]);
-      setDealFormOpen(false);
-      setEditingDealId(null);
-      setSelectedDealId(saved.id);
-      toast.success(editingDealId ? "Сделка обновлена" : "Сделка создана");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось сохранить сделку");
-    }
-  }
-
   function submitCounterparty() {
     if (!counterpartyForm.name.trim() || !counterpartyForm.businessRole) {
       toast.error("Укажите наименование и роль контрагента");
@@ -1317,13 +1263,15 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
           <div className="agro-user-badge" style={{ cursor: "default" }}>
             <div className="av">А</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="un truncate">{user?.name || "Администратор"}</div>
+              <div className="un truncate">{user?.name || UI_FALLBACKS.DEFAULT_ADMIN_NAME}</div>
               <div className="ur">Полный доступ (Админ)</div>
             </div>
             {logout && (
               <button
                 type="button"
-                onClick={logout}
+                onClick={() => {
+                  void logout().catch(() => toast.error("Не удалось выйти из системы"));
+                }}
                 title="Выйти из системы"
                 style={{
                   background: "transparent",
@@ -1567,7 +1515,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
                           <div className="agro-deal-progress">
-                            <span className={model.weightProblem ? "agro-status-attention" : "agro-status-ok"}>{dealStatusLabel(model.deal.status)}</span>
+                            <span className={model.weightProblem ? "agro-status-attention" : "agro-status-ok"}>{DEAL_STATUS_LABELS[model.deal.status]}</span>
                             <b>{completedStages}/{model.stages.length} этапов</b>
                             <span>
                               {model.linkedWaybills.length} ТТН
@@ -1682,14 +1630,14 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                           className="agro-clickable-row"
                           onClick={() => {
                             setSelectedCounterpartyId(counterparty.id);
-                            window.history.pushState(null, "", `/counterparties/${counterparty.id}`);
+                            window.history.pushState(null, "", ROUTES.counterpartyDetail(counterparty.id));
                           }}
                         >
                           <td>
                             <strong>{counterparty.shortName || counterparty.name}</strong>
                             {counterparty.shortName && <div className="agro-table-secondary">{counterparty.name}</div>}
                           </td>
-                          <td><span className="agro-tag">{roleLabels[counterparty.businessRole as CounterpartyRole] ?? "Роль не назначена"}</span></td>
+                          <td><span className="agro-tag">{COUNTERPARTY_ROLE_LABELS[counterparty.businessRole as CounterpartyRole] ?? UI_FALLBACKS.NO_ROLE}</span></td>
                           <td>
                             <span className={`agro-vat-badge ${counterparty.vatType === "without_vat" ? "no-vat" : "vat"}`}>
                               {counterparty.vatType === "without_vat" ? "Нет" : "Да"}
@@ -1723,38 +1671,6 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                 </table>
               </Panel>
             </section>
-          )}
-
-          {activeView === "logistics" && (
-            <ReferenceView
-              title="Логистика"
-              subtitle="Заявки на перевозку и статус рейсов"
-              items={["Рейс Р-1001 · #1042 · ИП Дорошенко А.В. · Заявка отправлена", "Рейс Р-1002 · #1048 · перевозчик не подтверждён"]}
-            />
-          )}
-
-          {activeView === "receivables" && (
-            <ReferenceView
-              title="Дебиторка по постоплате"
-              subtitle="Контроль платежей экспортеров и переработчиков"
-              items={["ООО «ЮгЗернОйл» · #1042 · 998 200 ₽ · срок скоро", "АгроЭкспорт Юг · #1044 · просрочено"]}
-            />
-          )}
-
-          {activeView === "bank" && (
-            <ReferenceView
-              title="Банк"
-              subtitle="Баланс и движение средств по расчётному счёту"
-              items={["Баланс р/с · 4 812 300 ₽", "30.06 · Поступление от ЮгЗернОйл", "29.06 · Оплата ООО «Полевой стан»"]}
-            />
-          )}
-
-          {activeView === "ai-agent" && (
-            <ReferenceView
-              title="ИИ-агент"
-              subtitle="Анализ входящих писем, проверка документов, интеграция почты"
-              items={["Анализ письма", "Проверка пакета документов", "Интеграция Mail.ru — требуется backend"]}
-            />
           )}
 
           {activeView === "contracts" && (
@@ -1825,7 +1741,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                 <div className="agro-dialog-kicker">Карточка контрагента</div>
                 <h2>{selectedCounterparty.name}</h2>
                 <div className="agro-dialog-badges">
-                  <span className="agro-tag">{roleLabels[selectedCounterparty.businessRole as CounterpartyRole] ?? "Роль не назначена"}</span>
+                  <span className="agro-tag">{COUNTERPARTY_ROLE_LABELS[selectedCounterparty.businessRole as CounterpartyRole] ?? UI_FALLBACKS.NO_ROLE}</span>
                   <span className={`agro-vat-badge ${selectedCounterparty.vatType === "without_vat" ? "no-vat" : "vat"}`}>
                     {selectedCounterparty.vatType === "without_vat" ? "НДС: Нет" : "НДС: Да"}
                   </span>
@@ -1879,7 +1795,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                     const partyId = selectedCounterparty.id;
                     closeCounterpartyDialog();
                     showView("contracts");
-                    window.history.pushState(null, "", `/contracts?counterpartyId=${partyId}&create=1`);
+                    window.history.pushState(null, "", `${ROUTES.CONTRACTS}?counterpartyId=${partyId}&create=1`);
                   }}
                 >
                   + Добавить договор
@@ -1944,27 +1860,24 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                             Договор № {item.contract.number}
                           </span>
                           <span className="agro-tag">
-                            {item.contract.contractKind === "purchase"
-                              ? "Закупка"
-                              : item.contract.contractKind === "sale"
-                              ? "Реализация"
-                              : "Перевозка"}
+                            {item.contract.contractKind
+                              ? CONTRACT_KIND_LABELS[item.contract.contractKind]
+                              : UI_FALLBACKS.NO_KIND}
                           </span>
                           <span
+                            className={
+                              CONTRACT_STATUSES[item.contract.status as keyof typeof CONTRACT_STATUSES]?.color ??
+                              CONTRACT_STATUSES.draft.color
+                            }
                             style={{
                               fontSize: "11.5px",
                               padding: "2px 8px",
                               borderRadius: "12px",
                               fontWeight: 600,
-                              background: item.contract.status === "active" ? "#dcfce7" : "#f1f5f9",
-                              color: item.contract.status === "active" ? "#15803d" : "#475569",
                             }}
                           >
-                            {item.contract.status === "active"
-                              ? "Действует"
-                              : item.contract.status === "completed"
-                              ? "Завершён"
-                              : "Черновик"}
+                            {CONTRACT_STATUSES[item.contract.status as keyof typeof CONTRACT_STATUSES]?.label ??
+                              item.contract.status}
                           </span>
                         </div>
                         {(item.contract.startDate || item.contract.endDate) && (
@@ -2131,7 +2044,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                             const isActive = spec.status === "active" || spec.status === "draft";
                             const vol = Number(spec.volumeTotal) || 0;
                             const price = Number(spec.pricePerUnit) || 0;
-                            const vat = Number((spec as any).vatRate ?? 10);
+                            const vat = Number((spec as any).vatRate ?? DEFAULT_VAT_RATE);
                             const vatPerUnit = price * (vat / 100);
                             const priceWithVat = price + vatPerUnit;
                             const totalWithoutVat = vol * price;
@@ -2181,36 +2094,18 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                                       Спецификация № {spec.number}
                                     </span>
                                     <span
+                                      className={
+                                        SPEC_STATUSES[spec.status as keyof typeof SPEC_STATUSES]?.color ??
+                                        SPEC_STATUSES.draft.color
+                                      }
                                       style={{
                                         fontSize: "11px",
                                         padding: "2px 8px",
                                         borderRadius: "12px",
                                         fontWeight: 600,
-                                        background:
-                                          spec.status === "active"
-                                            ? "#dcfce7"
-                                            : spec.status === "completed"
-                                            ? "#e0f2fe"
-                                            : spec.status === "cancelled"
-                                            ? "#fee2e2"
-                                            : "#f1f5f9",
-                                        color:
-                                          spec.status === "active"
-                                            ? "#15803d"
-                                            : spec.status === "completed"
-                                            ? "#0369a1"
-                                            : spec.status === "cancelled"
-                                            ? "#b91c1c"
-                                            : "#475569",
                                       }}
                                     >
-                                      {spec.status === "active"
-                                        ? "Активна (в работе)"
-                                        : spec.status === "completed"
-                                        ? "Исполнена (прошлая)"
-                                        : spec.status === "cancelled"
-                                        ? "Отменена"
-                                        : "Черновик"}
+                                      {SPEC_STATUSES[spec.status as keyof typeof SPEC_STATUSES]?.label ?? spec.status}
                                     </span>
                                     {vat > 0 ? (
                                       <span style={{ fontSize: "11px", padding: "1px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", fontWeight: 600 }}>
@@ -2350,7 +2245,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                                             notes: spec.notes,
                                             loadingAddress: spec.loadingAddress,
                                             unloadingAddress: spec.unloadingAddress,
-                                            vatRate: (spec as any).vatRate ?? "10",
+                                            vatRate: (spec as any).vatRate ?? DEFAULT_VAT_RATE,
                                           })
                                         }
                                       >
@@ -2508,10 +2403,10 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span className={`agro-status-badge ${w.status}`}>
-                      {w.status === "in_transit" ? "В пути" : w.status === "delivered" ? "Доставлена" : w.status === "cancelled" ? "Отменена" : "Черновик"}
+                      {WAYBILL_STATUSES[w.status as keyof typeof WAYBILL_STATUSES]?.label ?? w.status}
                     </span>
                     <a
-                      href={`/api/waybills/${w.id}/print`}
+                      href={API_ENDPOINTS.waybills.print(w.id)}
                       target="_blank"
                       rel="noreferrer"
                       className="agro-btn ghost compact"
@@ -2527,7 +2422,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         </div>
       )}
 
-      {selectedDeal && !dealDeskOpen && !dealFormOpen && (
+      {selectedDeal && !dealDeskOpen && (
         <div className="agro-dialog-backdrop" role="presentation" onMouseDown={() => setSelectedDealId(null)}>
           <section className="agro-dialog agro-deal-dialog" role="dialog" aria-modal="true" aria-label="Карточка сделки" onMouseDown={(event) => event.stopPropagation()}>
             <div className="agro-dialog-head">
@@ -2541,7 +2436,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                       : ""}
                 </div>
                 <h2>{selectedDeal.cropsLabel}{selectedDeal.deal.cargoGrade ? ` · ${selectedDeal.deal.cargoGrade}` : ""}</h2>
-                <span className={selectedDeal.weightProblem ? "agro-status-attention" : "agro-status-ok"}>{dealStatusLabel(selectedDeal.deal.status)}</span>
+                <span className={selectedDeal.weightProblem ? "agro-status-attention" : "agro-status-ok"}>{DEAL_STATUS_LABELS[selectedDeal.deal.status]}</span>
               </div>
               <button type="button" className="agro-icon-button" onClick={() => setSelectedDealId(null)} aria-label="Закрыть карточку" title="Закрыть">×</button>
             </div>
@@ -2561,9 +2456,13 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
               <select
                 value={selectedDeal.deal.status}
                 onChange={async (e) => {
-                  await updateDeal.mutateAsync({ id: selectedDeal.deal.id, data: { status: e.target.value as DealStatus } });
-                  utils.deals.list.invalidate();
-                  toast.success("Статус сделки обновлён");
+                  try {
+                    await updateDeal.mutateAsync({ id: selectedDeal.deal.id, data: { status: e.target.value as DealStatus } });
+                    utils.deals.list.invalidate();
+                    toast.success("Статус сделки обновлён");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Не удалось обновить статус сделки");
+                  }
                 }}
                 style={{
                   fontSize: "12px",
@@ -2575,11 +2474,9 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                 }}
                 title="Статус сделки"
               >
-                <option value="planning">Подготовка</option>
-                <option value="active">В работе</option>
-                <option value="closing">Закрытие</option>
-                <option value="completed">Завершена</option>
-                <option value="cancelled">Отменена</option>
+                {Object.entries(DEAL_STATUS_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
               </select>
               <button
                 type="button"
@@ -3092,7 +2989,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                     <div><b>{stage.title}</b><small>{stage.detail}</small></div>
                     <div className="agro-deal-stage-right">
                       <strong className="agro-deal-stage-status">
-                        {stage.state === "complete" ? "Готово" : stage.state === "attention" ? "Внимание" : "Ожидается"}
+                        {DEAL_STAGE_STATE_LABELS[stage.state]}
                       </strong>
                       <button
                         type="button"
@@ -3149,7 +3046,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                             {wb.tonnage > 0 ? ` · ${formatTons(wb.tonnage)}` : ""}
                             {" · "}
                             <span style={{ color: "var(--soil-soft)" }}>
-                              {wb.status === "delivered" ? "доставлена" : wb.status === "in_transit" ? "в пути" : "черновик"}
+                              {(WAYBILL_STATUSES[wb.status as keyof typeof WAYBILL_STATUSES]?.label ?? wb.status).toLowerCase()}
                             </span>
                           </div>
                           <div style={{ fontSize: "12px", color: "var(--soil-soft)", marginTop: "2px" }}>
@@ -3166,7 +3063,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                           <span style={{ fontSize: "12px", fontWeight: 700, color: wb.marginPerTon >= 0 ? "#15803D" : "#DC2626" }}>
                             M: {wb.marginPerTon >= 0 ? "+" : ""}{Math.round(wb.marginPerTon).toLocaleString("ru-RU")} ₽/т
                           </span>
-                          <a href={`/api/waybills/${wb.waybillId}/print`} target="_blank" rel="noreferrer" className="agro-btn ghost compact" style={{ textDecoration: "none" }}>
+                          <a href={API_ENDPOINTS.waybills.print(wb.waybillId)} target="_blank" rel="noreferrer" className="agro-btn ghost compact" style={{ textDecoration: "none" }}>
                             СП-31 ↗
                           </a>
                         </div>
@@ -3266,33 +3163,19 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
         />
       )}
 
-      {dealFormOpen && (
-        <DealFormModal
-          form={dealForm}
-          editing={Boolean(editingDealId)}
-          saving={createDeal.isPending || updateDeal.isPending || updateSpecificationDeal.isPending}
-          deleting={deleteDealMutation.isPending}
-          counterparties={counterparties}
-          specifications={specifications}
-          contracts={contracts}
-          onChange={setDealForm}
-          onClose={() => {
-            setDealFormOpen(false);
-            setEditingDealId(null);
-          }}
-          onSubmit={submitDeal}
-          onDelete={editingDealId ? () => handleDeleteDeal(editingDealId) : undefined}
-          onOpenSpecifications={() => showView("specifications")}
-        />
-      )}
-
       {organizationFormOpen && (
         <OrganizationProfileModal
           form={organizationForm}
           saving={saveOrganizationProfile.isPending}
           onChange={setOrganizationForm}
           onClose={() => setOrganizationFormOpen(false)}
-          onSubmit={() => saveOrganizationProfile.mutate(organizationForm)}
+          onSubmit={() => {
+            if (!organizationForm.name.trim()) {
+              toast.error("Укажите полное наименование организации");
+              return;
+            }
+            saveOrganizationProfile.mutate({ ...organizationForm, name: organizationForm.name.trim() });
+          }}
         />
       )}
     </div>
@@ -3321,142 +3204,13 @@ function DetailItem({ label, value }: { label: string; value?: string | null }) 
   );
 }
 
-function dealStatusLabel(status: DealStatus) {
-  return {
-    planning: "Подготовка",
-    active: "В работе",
-    closing: "Закрытие",
-    completed: "Завершена",
-    cancelled: "Отменена",
-  }[status];
-}
-
-function formatDealPrice(value: string | null, currency: string | null) {
-  if (value === null) return "—";
-  return `${Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ${currency || "RUB"}/т`;
-}
-
-function DealFormModal({
-  form,
-  editing,
-  saving,
-  deleting = false,
-  counterparties,
-  specifications,
-  contracts,
-  onChange,
-  onClose,
-  onSubmit,
-  onDelete,
-  onOpenSpecifications,
-}: {
-  form: DealFormState;
-  editing: boolean;
-  saving: boolean;
-  deleting?: boolean;
-  counterparties: Array<{ id: number; name: string; shortName: string | null; businessRole: string | null }>;
-  specifications: Array<{ specification: { id: number; number: string; dealId: number | null; contractId: number; cargoName: string | null } }>;
-  contracts: Array<{ contract: { id: number; number: string; contractKind: "purchase" | "sale" | "carriage" | null } }>;
-  onChange: (form: DealFormState) => void;
-  onClose: () => void;
-  onSubmit: () => void;
-  onDelete?: () => void;
-  onOpenSpecifications?: () => void;
-}) {
-  const setField = (key: Exclude<keyof DealFormState, "specificationIds">, value: string) => onChange({ ...form, [key]: value });
-  const toggleSpecification = (id: number) => onChange({
-    ...form,
-    specificationIds: form.specificationIds.includes(id)
-      ? form.specificationIds.filter((item) => item !== id)
-      : [...form.specificationIds, id],
-  });
-  const sellerOptions = counterparties.filter((counterparty) => counterparty.businessRole === "seller");
-  const buyerOptions = counterparties.filter((counterparty) => counterparty.businessRole === "buyer");
-  const carrierOptions = counterparties.filter((counterparty) => counterparty.businessRole === "carrier");
-
-  return (
-    <div className="agro-dialog-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="agro-dialog agro-deal-form" role="dialog" aria-modal="true" aria-label="Карточка сделки" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="agro-dialog-head">
-          <div><div className="agro-dialog-kicker">Сделки</div><h2>{editing ? "Редактировать сделку" : "Новая сделка"}</h2></div>
-          <button type="button" className="agro-icon-button" onClick={onClose} aria-label="Закрыть форму" title="Закрыть">×</button>
-        </div>
-        <div className="agro-form-section">
-          <h3>Условия сделки</h3>
-          <div className="agro-form-grid">
-            <label className="agro-field"><span>Номер сделки *</span><input value={form.number} onChange={(event) => setField("number", event.target.value)} placeholder="СД-0001" /></label>
-            <label className="agro-field"><span>Статус</span><select value={form.status} onChange={(event) => setField("status", event.target.value)}><option value="planning">Подготовка</option><option value="active">В работе</option><option value="closing">Закрытие</option><option value="completed">Завершена</option><option value="cancelled">Отменена</option></select></label>
-            <label className="agro-field"><span>Продавец *</span><select value={form.sellerId} onChange={(event) => setField("sellerId", event.target.value)}><option value="">Выберите продавца</option>{sellerOptions.map((counterparty) => <option key={counterparty.id} value={counterparty.id}>{counterparty.shortName || counterparty.name}</option>)}</select></label>
-            <label className="agro-field"><span>Покупатель *</span><select value={form.buyerId} onChange={(event) => setField("buyerId", event.target.value)}><option value="">Выберите покупателя</option>{buyerOptions.map((counterparty) => <option key={counterparty.id} value={counterparty.id}>{counterparty.shortName || counterparty.name}</option>)}</select></label>
-            <label className="agro-field"><span>Перевозчик</span><select value={form.carrierId} onChange={(event) => setField("carrierId", event.target.value)}><option value="">Назначить позднее</option>{carrierOptions.map((counterparty) => <option key={counterparty.id} value={counterparty.id}>{counterparty.shortName || counterparty.name}</option>)}</select></label>
-            <label className="agro-field"><span>Плановая дата начала</span><input type="date" value={form.startDate} onChange={(event) => setField("startDate", event.target.value)} /></label>
-            <label className="agro-field agro-field-wide"><span>Товар *</span><input value={form.cargoName} onChange={(event) => setField("cargoName", event.target.value)} placeholder="Пшеница" /></label>
-            <label className="agro-field"><span>Класс / сорт</span><input value={form.cargoGrade} onChange={(event) => setField("cargoGrade", event.target.value)} placeholder="3 класс" /></label>
-            <label className="agro-field"><span>Плановый объём, т</span><input inputMode="decimal" value={form.plannedVolume} onChange={(event) => setField("plannedVolume", event.target.value)} /></label>
-            <label className="agro-field"><span>Цена закупки, за т</span><input inputMode="decimal" value={form.purchasePrice} onChange={(event) => setField("purchasePrice", event.target.value)} /></label>
-            <label className="agro-field"><span>Цена реализации, за т</span><input inputMode="decimal" value={form.salePrice} onChange={(event) => setField("salePrice", event.target.value)} /></label>
-          </div>
-        </div>
-        <div className="agro-form-section">
-          <h3>Спецификации сделки</h3>
-          <div className="agro-muted">Отметьте спецификации закупки и реализации. По ним сделка автоматически соберёт договоры и ТТН.</div>
-          <div className="agro-specification-picker">
-            {!specifications.length ? (
-              <div className="agro-muted">
-                Сначала создайте спецификации в{" "}
-                <button
-                  type="button"
-                  style={{ textDecoration: "underline", color: "var(--wheat)", background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                  onClick={() => {
-                    onClose();
-                    onOpenSpecifications?.();
-                  }}
-                >
-                  разделе «Спецификации»
-                </button>.
-              </div>
-            ) : specifications.map((item) => {
-              const contract = contracts.find((row) => row.contract.id === item.specification.contractId)?.contract;
-              return (
-                <label key={item.specification.id} className="agro-specification-option">
-                  <input type="checkbox" checked={form.specificationIds.includes(item.specification.id)} onChange={() => toggleSpecification(item.specification.id)} />
-                  <span><b>№ {item.specification.number}</b> · {item.specification.cargoName || "Груз не указан"}<small>{contract ? `Договор № ${contract.number} · ${contract.contractKind === "purchase" ? "закупка" : contract.contractKind === "sale" ? "реализация" : contract.contractKind === "carriage" ? "перевозка" : "вид не указан"}` : "Договор не найден"}{item.specification.dealId && !form.specificationIds.includes(item.specification.id) ? " · уже связана с другой сделкой" : ""}</small></span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-        <div className="agro-form-section"><label className="agro-field"><span>Примечание</span><textarea rows={3} value={form.notes} onChange={(event) => setField("notes", event.target.value)} /></label></div>
-        <div className="agro-dialog-footer" style={{ justifyContent: editing && onDelete ? "space-between" : "flex-end" }}>
-          {editing && onDelete && (
-            <button type="button" className="agro-btn danger-ghost" disabled={saving || deleting} onClick={onDelete}>
-              <Trash2 size={14} />
-              Удалить сделку
-            </button>
-          )}
-          <div style={{ display: "flex", gap: "10px", marginLeft: "auto" }}>
-            <button type="button" className="agro-btn ghost" disabled={saving || deleting} onClick={onClose}>Отмена</button>
-            <button type="button" className="agro-btn" disabled={saving || deleting} onClick={onSubmit}>{editing ? "Сохранить" : "Создать сделку"}</button>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 function getPartySourceLabel(source: PartyLookupResult["source"]) {
-  if (source === "dadata") return "DaData API";
-  if (source === "egrul") return "ЕГРЮЛ ФНС";
-  return "Справочник ИНН";
+  return PARTY_LOOKUP_SOURCE_LABELS[source];
 }
 
 function getPartyStatusLabel(status?: PartyLookupResult["status"]) {
   if (!status || status === "ACTIVE") return null;
-  if (status === "LIQUIDATING") return "в стадии ликвидации";
-  if (status === "LIQUIDATED") return "ликвидирована";
-  if (status === "BANKRUPT") return "банкротство";
-  if (status === "REORGANIZING") return "реорганизация";
-  return null;
+  return PARTY_LOOKUP_STATUS_LABELS[status] ?? null;
 }
 
 function applyPartyToCounterpartyForm(
@@ -3465,7 +3219,7 @@ function applyPartyToCounterpartyForm(
 ): CounterpartyFormState {
   const nextAuthorityBasis =
     (!currentForm.authorityBasis.trim() ||
-      currentForm.authorityBasis === "Устав" ||
+      currentForm.authorityBasis === DEFAULT_AUTHORITY_BASIS ||
       currentForm.authorityBasis.startsWith("Свидетельство")) &&
     party.authorityBasis
       ? party.authorityBasis
@@ -3503,7 +3257,7 @@ function applyPartyToOrganizationForm(
 ): OrganizationFormState {
   const nextAuthorityBasis =
     (!currentForm.authorityBasis.trim() ||
-      currentForm.authorityBasis === "Устав" ||
+      currentForm.authorityBasis === DEFAULT_AUTHORITY_BASIS ||
       currentForm.authorityBasis.startsWith("Свидетельство")) &&
     party.authorityBasis
       ? party.authorityBasis
@@ -3580,16 +3334,18 @@ function CounterpartyFormModal({
   };
 
   const handleBikChange = async (bikValue: string) => {
-    setField("bankBik", bikValue);
+    const nextForm = { ...formRef.current, bankBik: bikValue };
+    formRef.current = nextForm;
+    onChange(nextForm);
     const clean = bikValue.replace(/\D/g, "");
     if (clean.length === 9) {
       const bank = await lookupBank(clean);
-      if (bank) {
+      if (bank && formRef.current.bankBik.replace(/\D/g, "") === clean) {
         onChange({
-          ...form,
+          ...formRef.current,
           bankBik: clean,
           bankName: bank.bankName,
-          corrAccount: bank.corrAccount || form.corrAccount,
+          corrAccount: bank.corrAccount || formRef.current.corrAccount,
         });
       }
     } else if (bankInfo || bankError) {
@@ -3598,15 +3354,15 @@ function CounterpartyFormModal({
   };
 
   const handleManualBikLookup = async () => {
-    const clean = form.bankBik.replace(/\D/g, "");
+    const clean = formRef.current.bankBik.replace(/\D/g, "");
     if (clean.length === 9) {
       const bank = await lookupBank(clean);
-      if (bank) {
+      if (bank && formRef.current.bankBik.replace(/\D/g, "") === clean) {
         onChange({
-          ...form,
+          ...formRef.current,
           bankBik: clean,
           bankName: bank.bankName,
-          corrAccount: bank.corrAccount || form.corrAccount,
+          corrAccount: bank.corrAccount || formRef.current.corrAccount,
         });
       }
     }
@@ -3628,9 +3384,9 @@ function CounterpartyFormModal({
           <div className="agro-form-grid">
             <label className="agro-field agro-field-wide"><span>Полное наименование *</span><input value={form.name} onChange={(event) => setField("name", event.target.value)} placeholder="ООО «Компания»" /></label>
             <label className="agro-field"><span>Краткое наименование</span><input value={form.shortName} onChange={(event) => setField("shortName", event.target.value)} /></label>
-            <label className="agro-field"><span>Организационная форма</span><select value={form.type} onChange={(event) => setField("type", event.target.value)}><option value="legal">ООО / АО / ПАО</option><option value="sole_trader">ИП</option><option value="individual">Физическое лицо</option></select></label>
-            <label className="agro-field"><span>Роль в цепочке</span><select value={form.businessRole} onChange={(event) => setField("businessRole", event.target.value)}>{Object.entries(roleLabels).map(([role, label]) => <option value={role} key={role}>{label}</option>)}</select></label>
-            <label className="agro-field"><span>Система налогообложения</span><select value={form.vatType} onChange={(event) => setField("vatType", event.target.value)}><option value="with_vat">С НДС (ОСНО)</option><option value="without_vat">Без НДС (УСН)</option></select></label>
+            <label className="agro-field"><span>Организационная форма</span><select value={form.type} onChange={(event) => setField("type", event.target.value)}>{Object.entries(COUNTERPARTY_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label className="agro-field"><span>Роль в цепочке</span><select value={form.businessRole} onChange={(event) => setField("businessRole", event.target.value)}>{Object.entries(COUNTERPARTY_ROLE_LABELS).map(([role, label]) => <option value={role} key={role}>{label}</option>)}</select></label>
+            <label className="agro-field"><span>Система налогообложения</span><select value={form.vatType} onChange={(event) => setField("vatType", event.target.value)}>{Object.entries(COUNTERPARTY_VAT_TYPES).map(([value, vat]) => <option key={value} value={value}>{vat.label}</option>)}</select></label>
             <label className="agro-field"><span>Статус</span><select value={form.status} onChange={(event) => setField("status", event.target.value)}>{Object.entries(COUNTERPARTY_STATUSES).map(([value, status]) => <option key={value} value={value}>{status.label}</option>)}</select></label>
             <label className="agro-field"><span>Регион</span><input value={form.region} onChange={(event) => setField("region", event.target.value)} placeholder="Ставропольский край" /></label>
             <label className="agro-field agro-field-wide"><span>Профиль продукции / услуг</span><input value={form.profile} onChange={(event) => setField("profile", event.target.value)} placeholder="Пшеница, ячмень или автоперевозки" /></label>
@@ -3793,7 +3549,7 @@ function CounterpartyFormModal({
                   {bankInfo.corrAccount ? <span> · к/с {bankInfo.corrAccount}</span> : null}
                   {bankInfo.city ? <span> · {bankInfo.city}</span> : null}
                 </div>
-                <span className="agro-bank-source">{bankInfo.source === "dadata" ? "DaData API" : "Справочник БИК"}</span>
+                <span className="agro-bank-source">{BANK_LOOKUP_SOURCE_LABELS[bankInfo.source]}</span>
               </div>
             )}
             {bankError && (
@@ -3871,16 +3627,18 @@ function OrganizationProfileModal({
   };
 
   const handleBikChange = async (bikValue: string) => {
-    setField("bankBik", bikValue);
+    const nextForm = { ...formRef.current, bankBik: bikValue };
+    formRef.current = nextForm;
+    onChange(nextForm);
     const clean = bikValue.replace(/\D/g, "");
     if (clean.length === 9) {
       const bank = await lookupBank(clean);
-      if (bank) {
+      if (bank && formRef.current.bankBik.replace(/\D/g, "") === clean) {
         onChange({
-          ...form,
+          ...formRef.current,
           bankBik: clean,
           bankName: bank.bankName,
-          corrAccount: bank.corrAccount || form.corrAccount,
+          corrAccount: bank.corrAccount || formRef.current.corrAccount,
         });
       }
     } else if (bankInfo || bankError) {
@@ -3889,15 +3647,15 @@ function OrganizationProfileModal({
   };
 
   const handleManualBikLookup = async () => {
-    const clean = form.bankBik.replace(/\D/g, "");
+    const clean = formRef.current.bankBik.replace(/\D/g, "");
     if (clean.length === 9) {
       const bank = await lookupBank(clean);
-      if (bank) {
+      if (bank && formRef.current.bankBik.replace(/\D/g, "") === clean) {
         onChange({
-          ...form,
+          ...formRef.current,
           bankBik: clean,
           bankName: bank.bankName,
-          corrAccount: bank.corrAccount || form.corrAccount,
+          corrAccount: bank.corrAccount || formRef.current.corrAccount,
         });
       }
     }
@@ -4057,7 +3815,7 @@ function OrganizationProfileModal({
                   {bankInfo.corrAccount ? <span> · к/с {bankInfo.corrAccount}</span> : null}
                   {bankInfo.city ? <span> · {bankInfo.city}</span> : null}
                 </div>
-                <span className="agro-bank-source">{bankInfo.source === "dadata" ? "DaData API" : "Справочник БИК"}</span>
+                <span className="agro-bank-source">{BANK_LOOKUP_SOURCE_LABELS[bankInfo.source]}</span>
               </div>
             )}
             {bankError && (
@@ -4117,6 +3875,16 @@ function Kpi({
       className={`agro-kpi ${tone}`}
       style={onClick ? { cursor: "pointer" } : undefined}
       onClick={onClick}
+      onKeyDown={
+        onClick
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
     >
@@ -4133,20 +3901,6 @@ function Panel({ title, children, flush = false }: { title?: React.ReactNode; ch
       {title && <div className="agro-panel-title">{title}</div>}
       {children}
     </div>
-  );
-}
-
-function ReferenceView({ title, subtitle, items }: { title: string; subtitle: string; items: string[] }) {
-  return (
-    <section className="agro-view">
-      <PageHead title={title} subtitle={subtitle} />
-      <Panel title={title}>
-        <div className="agro-muted">Этот раздел оставлен в состоянии прототипа. Рабочая логика подключена только в разделе ТТН.</div>
-        <div className="agro-reference-grid">
-          {items.map((item) => <div key={item}>{item}</div>)}
-        </div>
-      </Panel>
-    </section>
   );
 }
 

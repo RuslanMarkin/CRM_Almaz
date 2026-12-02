@@ -1,3 +1,10 @@
+import {
+  DEFAULT_COUNTERPARTY_MATCH_LIMIT,
+  DEFAULT_LOCALE,
+  DEFAULT_STRING_MATCH_LIMIT,
+  type CounterpartyBusinessRole,
+} from "./const";
+
 export interface CounterpartySearchCandidate {
   id: number;
   name: string;
@@ -190,7 +197,7 @@ function scoreTokensAgainstCandidate(
 export function rankCounterpartyMatches<T extends CounterpartySearchCandidate>(
   items: T[],
   rawQuery: string,
-  limit = 50,
+  limit = DEFAULT_COUNTERPARTY_MATCH_LIMIT,
 ): RankedCounterpartyMatch<T>[] {
   const trimmed = rawQuery.trim();
   if (!trimmed) {
@@ -272,7 +279,7 @@ export function rankCounterpartyMatches<T extends CounterpartySearchCandidate>(
     if (b.score !== a.score) return b.score - a.score;
     const labelA = (a.item.shortName || a.item.name || "").toLowerCase();
     const labelB = (b.item.shortName || b.item.name || "").toLowerCase();
-    return labelA.localeCompare(labelB, "ru");
+    return labelA.localeCompare(labelB, DEFAULT_LOCALE);
   });
 
   return scored.slice(0, limit);
@@ -285,7 +292,7 @@ export function rankCounterpartyMatches<T extends CounterpartySearchCandidate>(
 export function rankStringMatches(
   options: string[],
   rawQuery: string,
-  limit = 30,
+  limit = DEFAULT_STRING_MATCH_LIMIT,
 ): RankedStringMatch[] {
   const unique: string[] = [];
   const seen = new Set<string>();
@@ -348,7 +355,7 @@ export function rankStringMatches(
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.value.localeCompare(b.value, "ru");
+    return a.value.localeCompare(b.value, DEFAULT_LOCALE);
   });
 
   return scored.slice(0, limit);
@@ -380,7 +387,7 @@ export function inferCounterpartyTypeFromName(name: string): "legal" | "sole_tra
  */
 export function findExistingCounterpartyMatch<T extends CounterpartySearchCandidate>(
   items: T[],
-  role: "seller" | "buyer" | "carrier",
+  role: CounterpartyBusinessRole,
   rawName: string,
 ): T | undefined {
   const normTarget = normalizeSearchText(rawName);

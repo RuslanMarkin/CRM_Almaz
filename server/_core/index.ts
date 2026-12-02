@@ -1,6 +1,8 @@
 import "dotenv/config";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { createServer } from "http";
+import net from "net";
+import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { getContractById, getDocumentAttachmentById, getOrganizationProfile, getWaybillDetails, migrateDatabase } from "../db";
 import { getAttachmentDownloadUrl, getAttachmentStream, decodeDataUrl } from "../attachmentStorage";
 import { generateContractPrintHtml } from "../contractPrintService";
@@ -8,12 +10,13 @@ import { generateWaybillPrintHtml } from "../waybillPrintService";
 import { generateWaybillXlsx } from "../waybillXlsxService";
 import { lookupBankByBik } from "../bankLookupService";
 import { lookupPartyByInn } from "../partyLookupService";
-import net from "net";
-import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { appRouter } from "../routers";
+import { SERVER_CONFIG } from "./config";
 import { createContext } from "./context";
-import { serveStatic } from "./static";
+import { ENV } from "./env";
+import { contractPrintPreviewSchema, parsePositiveIntId } from "./httpValidation";
 import { getAuthenticatedUser } from "./passwordAuth";
+import { serveStatic } from "./static";
 
 async function requireAuthenticatedRequest(req: Request, res: Response, next: NextFunction) {
   try {
@@ -33,7 +36,7 @@ function safeDownloadName(value: string): string {
     .replace(/[\\/:*?"<>|]/g, "-")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned || "waybill";
+  return cleaned || SERVER_CONFIG.downloads.waybillFallbackName;
 }
 
 function isPortAvailable(port: number): Promise<boolean> {
@@ -46,8 +49,8 @@ function isPortAvailable(port: number): Promise<boolean> {
   });
 }
 
-async function findAvailablePort(startPort: number = 3000): Promise<number> {
-  for (let port = startPort; port < startPort + 20; port++) {
+async function findAvailablePort(startPort: number = SERVER_CONFIG.server.port): Promise<number> {
+  for (let port = startPort; port < startPort + SERVER_CONFIG.server.portScanRange; port++) {
     if (await isPortAvailable(port)) {
       return port;
     }
@@ -61,10 +64,10 @@ async function startServer() {
 
   const app = express();
   const server = createServer(app);
-  app.set("trust proxy", 1);
+  app.set("trust proxy", SERVER_CONFIG.server.trustProxyHops);
   // Configure body parser with appropriate size limit for file uploads (up to 15MB file in base64 is ~20MB)
-  app.use(express.json({ limit: "25mb" }));
-  app.use(express.urlencoded({ limit: "25mb", extended: true }));
+  app.use(express.json({ limit: SERVER_CONFIG.server.requestBodyLimit }));
+  app.use(express.urlencoded({ limit: SERVER_CONFIG.server.requestBodyLimit, extended: true }));
   app.get("/api/health", (_req, res) => {
     res.status(200).json({ ok: true });
   });
@@ -73,8 +76,8 @@ async function startServer() {
     requireAuthenticatedRequest,
   );
   app.get("/api/attachments/:id/file", async (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isSafeInteger(id) || id <= 0) {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
       res.status(400).json({ error: "Invalid attachment ID" });
       return;
     }
@@ -86,29 +89,27 @@ async function startServer() {
       }
 
       const isInlineRequested = req.query.inline === "1" || req.query.view === "1";
-      const SAFE_INLINE_MIME_TYPES = new Set([
-        "application/pdf",
-        "image/jpeg",
-        "image/png",
-        "image/webp",
-        "image/gif",
-      ]);
       const isSafeInline =
         isInlineRequested &&
-        attachment.contentType &&
-        SAFE_INLINE_MIME_TYPES.has(attachment.contentType.toLowerCase());
+        Boolean(attachment.contentType) &&
+        SERVER_CONFIG.attachments.safeInlineMimeTypes.has(attachment.contentType.toLowerCase());
       const dispositionType = isSafeInline ? "inline" : "attachment";
-      const encodedFileName = encodeURIComponent(attachment.fileName || "document");
+      const encodedFileName = encodeURIComponent(
+        attachment.fileName || SERVER_CONFIG.attachments.defaultDownloadFileName,
+      );
 
-      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.privateNoStore);
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader(
         "Content-Disposition",
         `${dispositionType}; filename*=UTF-8''${encodedFileName}`
       );
-      if (attachment.contentType) {
-        res.setHeader("Content-Type", isSafeInline ? attachment.contentType : "application/octet-stream");
-      }
+      res.setHeader(
+        "Content-Type",
+        isSafeInline && attachment.contentType
+          ? attachment.contentType
+          : SERVER_CONFIG.attachments.defaultFallbackContentType,
+      );
 
       if (attachment.storageKey) {
         try {
@@ -118,6 +119,14 @@ async function startServer() {
         } catch (s3Error) {
           console.warn("Direct presigned redirect failed, attempting fallback stream:", s3Error);
           const stream = await getAttachmentStream(attachment.storageKey);
+          stream.on("error", (streamErr) => {
+            console.error("Attachment fallback stream error:", streamErr);
+            if (!res.headersSent) {
+              res.status(500).json({ error: "Failed to stream attachment file" });
+            } else {
+              res.destroy();
+            }
+          });
           stream.pipe(res);
           return;
         }
@@ -133,13 +142,15 @@ async function startServer() {
       res.status(404).json({ error: "Attachment content not found" });
     } catch (error) {
       console.error("Attachment download error:", error);
-      res.status(500).json({ error: "Failed to get attachment file" });
+      if (!res.headersSent) {
+        res.status(500).json({ error: "Failed to get attachment file" });
+      }
     }
   });
   // Keep legacy PDF links pointed at the single approved SP-31 print form.
   app.get("/api/waybills/:id/pdf", async (req, res) => {
-    const id = parseInt(req.params.id);
-    if (isNaN(id)) {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) {
       res.status(400).json({ error: "Invalid ID" });
       return;
     }
@@ -149,8 +160,8 @@ async function startServer() {
   // Printable grain waybill form based on the SP-31 sample.
   app.get("/api/waybills/:id/print", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      if (isNaN(id)) {
+      const id = parsePositiveIntId(req.params.id);
+      if (!id) {
         res.status(400).json({ error: "Invalid ID" });
         return;
       }
@@ -161,9 +172,9 @@ async function startServer() {
       }
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.noStore);
       if (req.query.download === "1") {
-        const filename = `TTN-${safeDownloadName(details.waybill.number)}.html`;
+        const filename = `${SERVER_CONFIG.downloads.waybillFilePrefix}${safeDownloadName(details.waybill.number)}.html`;
         res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
       }
       res.send(generateWaybillPrintHtml(details));
@@ -175,8 +186,8 @@ async function startServer() {
 
   app.get("/api/waybills/:id/xlsx", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      if (isNaN(id)) {
+      const id = parsePositiveIntId(req.params.id);
+      if (!id) {
         res.status(400).json({ error: "Invalid ID" });
         return;
       }
@@ -186,11 +197,11 @@ async function startServer() {
         return;
       }
 
-      const filename = `TTN-${safeDownloadName(details.waybill.number)}.xlsx`;
+      const filename = `${SERVER_CONFIG.downloads.waybillFilePrefix}${safeDownloadName(details.waybill.number)}.xlsx`;
       const xlsx = await generateWaybillXlsx(details);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.noStore);
       res.send(xlsx);
     } catch (err) {
       console.error("Waybill XLSX generation error:", err);
@@ -201,8 +212,8 @@ async function startServer() {
   // Contract print form endpoint
   app.get("/api/contracts/:id/print", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      if (isNaN(id)) {
+      const id = parsePositiveIntId(req.params.id);
+      if (!id) {
         res.status(400).json({ error: "Invalid ID" });
         return;
       }
@@ -219,7 +230,7 @@ async function startServer() {
       });
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.noStore);
       res.send(html);
     } catch (err) {
       console.error("Contract print generation error:", err);
@@ -230,19 +241,20 @@ async function startServer() {
   // Contract print form preview from draft fields (without DB save)
   app.post("/api/contracts/print-preview", async (req, res) => {
     try {
-      const body = (req.body ?? {}) as {
-        contract?: Record<string, unknown>;
-        counterparty?: Record<string, unknown> | null;
-      };
+      const parsed = contractPrintPreviewSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid print preview payload" });
+        return;
+      }
 
       const html = generateContractPrintHtml({
-        contract: (body.contract ?? {}) as any,
-        counterparty: (body.counterparty ?? null) as any,
+        contract: parsed.data.contract ?? {},
+        counterparty: parsed.data.counterparty ?? null,
         organization: await getOrganizationProfile(),
       });
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.noStore);
       res.send(html);
     } catch (err) {
       console.error("Contract print preview generation error:", err);
@@ -258,7 +270,7 @@ async function startServer() {
         res.status(404).json({ error: "Банк не найден по указанному БИК" });
         return;
       }
-      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.lookupPublic);
       res.json(bank);
     } catch (err) {
       console.error("Bank lookup error:", err);
@@ -274,7 +286,7 @@ async function startServer() {
         res.status(404).json({ error: "Организация не найдена по указанному ИНН" });
         return;
       }
-      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.lookupPublic);
       res.json(party);
     } catch (err) {
       console.error("Party lookup error:", err);
@@ -290,25 +302,42 @@ async function startServer() {
       createContext,
     })
   );
+
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const errObj = err as { type?: string; status?: number } | null;
+    if (errObj?.type === "entity.too.large") {
+      res.status(413).json({ error: "Request body exceeds maximum allowed size" });
+      return;
+    }
+    if (errObj?.type === "entity.parse.failed" || err instanceof SyntaxError) {
+      res.status(400).json({ error: "Malformed request payload" });
+      return;
+    }
+    next(err);
+  });
+
   // development mode uses Vite, production mode uses static files
-  if (process.env.NODE_ENV === "development") {
+  if (ENV.nodeEnv === "development") {
     const { setupVite } = await import("./vite");
     await setupVite(app, server);
   } else {
     serveStatic(app);
   }
 
-  const preferredPort = parseInt(process.env.PORT || "3000");
-  const port =
-    process.env.NODE_ENV === "production"
-      ? preferredPort
-      : await findAvailablePort(preferredPort);
+  const preferredPort = SERVER_CONFIG.server.port;
+  const port = ENV.isProduction
+    ? preferredPort
+    : await findAvailablePort(preferredPort);
 
   if (port !== preferredPort) {
     console.log(`Port ${preferredPort} is busy, using port ${port} instead`);
   }
 
-  server.listen(port, "0.0.0.0", () => {
+  server.listen(port, SERVER_CONFIG.server.host, () => {
     console.log(`Server running on http://localhost:${port}/`);
   });
 }

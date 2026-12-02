@@ -1,3 +1,6 @@
+import { SERVER_CONFIG } from "./_core/config";
+import { ENV } from "./_core/env";
+import { BoundedTtlCache } from "./_core/ttlCache";
 import { RUSSIAN_BANKS_CATALOG } from "./russianBanksCatalog";
 
 export interface BankLookupDetails {
@@ -12,22 +15,16 @@ export interface BankLookupDetails {
   source: "dadata" | "catalog";
 }
 
-interface CacheEntry {
-  data: BankLookupDetails | null;
-  expiresAt: number;
-}
-
-const memoryCache = new Map<string, CacheEntry>();
-const CACHE_TTL_SUCCESS_MS = 24 * 60 * 60 * 1000; // 24 hours
-const CACHE_TTL_MISS_MS = 5 * 60 * 1000; // 5 minutes
+const memoryCache = new BoundedTtlCache<BankLookupDetails | null>(
+  SERVER_CONFIG.externalLookup.cacheMaxEntries,
+);
 
 export function clearBankLookupCache(): void {
   memoryCache.clear();
 }
 
 export function isDaDataConfigured(): boolean {
-  const token = (process.env.DADATA_API_KEY || process.env.DADATA_TOKEN || "").trim();
-  return token.length > 0;
+  return ENV.dadataApiKey.length > 0;
 }
 
 export async function lookupBankByBik(rawBik: string): Promise<BankLookupDetails | null> {
@@ -38,16 +35,16 @@ export async function lookupBankByBik(rawBik: string): Promise<BankLookupDetails
   }
 
   const cached = memoryCache.get(bik);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  if (cached.hit) {
+    return cached.value;
   }
 
-  const token = (process.env.DADATA_API_KEY || process.env.DADATA_TOKEN || "").trim();
+  const token = ENV.dadataApiKey;
 
   // 1. Try DaData API if token is configured
   if (token) {
     try {
-      const response = await fetch("https://suggestions.dadata.ru/suggestions/api/4_1/rs/findById/bank", {
+      const response = await fetch(SERVER_CONFIG.externalLookup.dadataBankUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -55,7 +52,7 @@ export async function lookupBankByBik(rawBik: string): Promise<BankLookupDetails
           "Authorization": `Token ${token}`,
         },
         body: JSON.stringify({ query: bik, count: 1 }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(SERVER_CONFIG.externalLookup.timeoutMs),
       });
 
       if (response.ok) {
@@ -106,16 +103,14 @@ export async function lookupBankByBik(rawBik: string): Promise<BankLookupDetails
             source: "dadata",
           };
 
-          memoryCache.set(bik, {
-            data: result,
-            expiresAt: Date.now() + CACHE_TTL_SUCCESS_MS,
-          });
-
+          memoryCache.set(bik, result, SERVER_CONFIG.externalLookup.cacheTtlSuccessMs);
           return result;
         }
       } else {
         const errorText = await response.text().catch(() => "");
-        console.warn(`[bankLookup] DaData API returned status ${response.status}: ${errorText.slice(0, 150)}`);
+        console.warn(
+          `[bankLookup] DaData API returned status ${response.status}: ${errorText.slice(0, SERVER_CONFIG.externalLookup.maxErrorBodyLogChars)}`,
+        );
       }
     } catch (err: unknown) {
       console.warn(`[bankLookup] DaData API query failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -135,19 +130,11 @@ export async function lookupBankByBik(rawBik: string): Promise<BankLookupDetails
       source: "catalog",
     };
 
-    memoryCache.set(bik, {
-      data: result,
-      expiresAt: Date.now() + CACHE_TTL_SUCCESS_MS,
-    });
-
+    memoryCache.set(bik, result, SERVER_CONFIG.externalLookup.cacheTtlSuccessMs);
     return result;
   }
 
   // 3. Not found
-  memoryCache.set(bik, {
-    data: null,
-    expiresAt: Date.now() + CACHE_TTL_MISS_MS,
-  });
-
+  memoryCache.set(bik, null, SERVER_CONFIG.externalLookup.cacheTtlMissMs);
   return null;
 }

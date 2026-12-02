@@ -194,4 +194,23 @@ describe("entity soft-delete & recycle bin API (all 4 entity types)", () => {
       expect(dbMocks.restoreDeletedRecord).toHaveBeenCalledWith(entry.entityType, entry.id, "operator-1");
     }
   });
+
+  it("maps missing waybill, attachment, and recycleBin restore targets to NOT_FOUND", async () => {
+    const caller = appRouter.createCaller(createAuthContext("operator-1"));
+
+    dbMocks.deleteWaybill.mockRejectedValueOnce(new Error("Накладная не найдена или уже удалена"));
+    await expect(caller.waybills.delete({ id: 999 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    dbMocks.deleteDocumentAttachment.mockRejectedValueOnce(new Error("Файл не найден или уже удалён"));
+    await expect(caller.attachments.delete({ id: 999 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    dbMocks.restoreDeletedRecord.mockRejectedValueOnce(new Error("Запись не найдена в корзине"));
+    await expect(caller.recycleBin.restore({ entityType: "waybill", id: 999 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
 });

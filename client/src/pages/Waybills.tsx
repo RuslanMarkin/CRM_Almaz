@@ -1,3 +1,24 @@
+import { API_ENDPOINTS } from "@/config/api";
+import {
+  DEFAULT_CARGO_NAME,
+  DEFAULT_CURRENCY,
+  DEFAULT_DEAL_CARRIER_TARIFF,
+  DEFAULT_PACKAGE_TYPE,
+  getTodayIsoDate,
+  toIsoDateInput,
+} from "@/constants/defaults";
+import {
+  CONTRACT_KIND_LABELS,
+  CONTRACT_TYPES,
+  PARTY_LOOKUP_SOURCE_LABELS,
+  PRINT_BASIS_LABELS,
+  WAYBILL_PARTY_LABELS,
+  type CounterpartyOrgType,
+  type PrintBasisKind,
+  type WaybillPartyRole,
+  type WaybillStatus,
+} from "@/constants/domain";
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
 import { ScanAttachments } from "@/components/ScanAttachments";
 import { WAYBILL_STATUSES, formatDate, formatWeight } from "@/lib/utils";
@@ -49,11 +70,6 @@ import { toast } from "sonner";
 import { Link, useSearch } from "wouter";
 import { usePartyLookup, type PartyLookupResult } from "@/hooks/usePartyLookup";
 import { cloneWaybillForNewTrip } from "@shared/waybillCopy";
-
-type WaybillStatus = "draft" | "in_transit" | "delivered" | "cancelled";
-type PrintBasisKind = "sale" | "purchase" | "carriage";
-type PartyRole = "supplier" | "buyer" | "carrier" | "vehicleOwner" | "payer";
-type CounterpartyType = "legal" | "individual" | "sole_trader";
 
 export type WaybillInitialAction =
   | { type: "edit"; waybillId: number; filterSpecId?: number | null }
@@ -117,7 +133,7 @@ interface FormState {
 interface QuickPartyForm {
   name: string;
   shortName: string;
-  type: CounterpartyType;
+  type: CounterpartyOrgType;
   inn: string;
   okpo: string;
   legalAddress: string;
@@ -151,14 +167,6 @@ interface ClosureForm {
   closureNotes: string;
 }
 
-const partyLabels: Record<PartyRole, string> = {
-  supplier: "Поставщик / грузоотправитель",
-  buyer: "Грузополучатель",
-  carrier: "Перевозчик / составитель ТТН",
-  vehicleOwner: "Владелец автотранспорта",
-  payer: "Заказчик / плательщик",
-};
-
 const quickPartyEmpty: QuickPartyForm = {
   name: "",
   shortName: "",
@@ -175,7 +183,7 @@ const quickContractEmpty: QuickContractForm = {
   counterpartyId: "",
   contractKind: "purchase",
   type: "framework",
-  startDate: new Date().toISOString().split("T")[0],
+  startDate: getTodayIsoDate(),
   amount: "",
 };
 
@@ -193,7 +201,7 @@ function createEmptyClosureForm(): ClosureForm {
   return {
     dispatchedWeight: "",
     receivedWeight: "",
-    closedAt: new Date().toISOString().split("T")[0],
+    closedAt: getTodayIsoDate(),
     closureNotes: "",
   };
 }
@@ -247,13 +255,13 @@ function createEmptyForm(): FormState {
     cargoGrade: "",
     impurityPercent: "",
     moisturePercent: "",
-    packageType: "н/у",
+    packageType: DEFAULT_PACKAGE_TYPE,
     quantity: "",
     cargoClass: "",
     pricePerUnit: "",
-    currency: "RUB",
+    currency: DEFAULT_CURRENCY,
     status: "draft",
-    waybillDate: new Date().toISOString().split("T")[0],
+    waybillDate: getTodayIsoDate(),
     declarationInfo: "",
     notes: "",
   };
@@ -324,7 +332,7 @@ function DetailParty({
     <div className="rounded-lg border border-border p-3">
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
       {party ? (
-        <Link href={`/counterparties/${party.id}`} className="mt-1 block text-sm font-medium text-primary hover:underline">
+        <Link href={ROUTES.counterpartyDetail(party.id)} className="mt-1 block text-sm font-medium text-primary hover:underline">
           {party.shortName ?? party.name}
         </Link>
       ) : (
@@ -351,7 +359,7 @@ export default function Waybills(props: WaybillsProps = {}) {
   const [hasAutoOpenedCreate, setHasAutoOpenedCreate] = useState(false);
   const [form, setForm] = useState<FormState>(createEmptyForm);
   const [quickPartyOpen, setQuickPartyOpen] = useState(false);
-  const [quickPartyRole, setQuickPartyRole] = useState<PartyRole>("supplier");
+  const [quickPartyRole, setQuickPartyRole] = useState<WaybillPartyRole>("supplier");
   const [quickParty, setQuickParty] = useState<QuickPartyForm>(quickPartyEmpty);
   const [quickContractOpen, setQuickContractOpen] = useState(false);
   const [quickContract, setQuickContract] = useState<QuickContractForm>(quickContractEmpty);
@@ -477,6 +485,7 @@ export default function Waybills(props: WaybillsProps = {}) {
       utils.waybills.list.invalidate();
       utils.deals.list.invalidate();
       utils.specifications.list.invalidate();
+      utils.recycleBin.list.invalidate();
       utils.dashboard.stats.invalidate();
       toast.success("Накладная удалена");
     },
@@ -548,7 +557,7 @@ export default function Waybills(props: WaybillsProps = {}) {
   });
 
   useEffect(() => {
-    if (!carrierDefaults) return;
+    if (!carrierDefaults || editId) return;
     setForm((previous) => ({
       ...previous,
       driverName: previous.driverName || carrierDefaults.driverName || "",
@@ -727,15 +736,13 @@ export default function Waybills(props: WaybillsProps = {}) {
       cargoGrade: waybill.cargoGrade ?? "",
       impurityPercent: waybill.impurityPercent ?? "",
       moisturePercent: waybill.moisturePercent ?? "",
-      packageType: waybill.packageType ?? "н/у",
+      packageType: waybill.packageType ?? DEFAULT_PACKAGE_TYPE,
       quantity: waybill.quantity ?? "",
       cargoClass: waybill.cargoClass ?? "",
       pricePerUnit: waybill.pricePerUnit ?? "",
-      currency: waybill.currency ?? "RUB",
+      currency: waybill.currency ?? DEFAULT_CURRENCY,
       status: waybill.status ?? "draft",
-      waybillDate: waybill.waybillDate
-        ? new Date(waybill.waybillDate).toISOString().split("T")[0]
-        : new Date().toISOString().split("T")[0],
+      waybillDate: toIsoDateInput(waybill.waybillDate, getTodayIsoDate()),
       declarationInfo: waybill.declarationInfo ?? "",
       notes: waybill.notes ?? "",
     });
@@ -791,7 +798,7 @@ export default function Waybills(props: WaybillsProps = {}) {
     });
   }
 
-  function applyCounterparty(role: PartyRole, id: string, party: any) {
+  function applyCounterparty(role: WaybillPartyRole, id: string, party: any) {
     const name = party.shortName ?? party.name;
     const address = party.actualAddress ?? party.legalAddress ?? "";
 
@@ -825,7 +832,7 @@ export default function Waybills(props: WaybillsProps = {}) {
     });
   }
 
-  function handlePartySelect(role: PartyRole, id: string) {
+  function handlePartySelect(role: WaybillPartyRole, id: string) {
     if (id === "manual") {
       setForm((previous) => {
         if (role === "supplier") return { ...previous, supplierId: "" };
@@ -840,7 +847,7 @@ export default function Waybills(props: WaybillsProps = {}) {
     if (party) applyCounterparty(role, id, party);
   }
 
-  function setManualPartyName(role: PartyRole, value: string) {
+  function setManualPartyName(role: WaybillPartyRole, value: string) {
     setForm((previous) => {
       if (role === "supplier") return { ...previous, supplierName: value };
       if (role === "buyer") return { ...previous, buyerName: value };
@@ -890,7 +897,7 @@ export default function Waybills(props: WaybillsProps = {}) {
     }
   }
 
-  function openQuickParty(role: PartyRole) {
+  function openQuickParty(role: WaybillPartyRole) {
     resetQuickParty();
     setQuickPartyRole(role);
     setQuickParty(quickPartyEmpty);
@@ -927,7 +934,7 @@ export default function Waybills(props: WaybillsProps = {}) {
       number: `ДГ-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
       counterpartyId: defaultPartyId || "",
       contractKind: kind,
-      startDate: new Date().toISOString().split("T")[0],
+      startDate: getTodayIsoDate(),
     });
     setQuickContractOpen(true);
   }
@@ -956,7 +963,7 @@ export default function Waybills(props: WaybillsProps = {}) {
       ...quickSpecEmpty,
       number: `СП-${Math.floor(10 + Math.random() * 90)}`,
       contractId: defaultContractId,
-      cargoName: form.cargoName || "Пшеница продовольственная 3 класс",
+      cargoName: form.cargoName || DEFAULT_CARGO_NAME,
       volumeTotal: form.quantity || "",
       pricePerUnit: kind === "sale" ? form.pricePerUnit || "" : "",
       loadingAddress:
@@ -1036,7 +1043,7 @@ export default function Waybills(props: WaybillsProps = {}) {
     setClosureForm({
       dispatchedWeight: waybill.dispatchedWeight ?? "",
       receivedWeight: waybill.receivedWeight ?? "",
-      closedAt: waybill.closedAt ? new Date(waybill.closedAt).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
+      closedAt: toIsoDateInput(waybill.closedAt, getTodayIsoDate()),
       closureNotes: waybill.closureNotes ?? "",
     });
     setClosureOpen(true);
@@ -1315,7 +1322,12 @@ export default function Waybills(props: WaybillsProps = {}) {
                     <td className="px-4 py-3">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <button className="p-1.5 rounded-md hover:bg-muted text-muted-foreground opacity-0 group-hover:opacity-100 transition-all">
+                          <button
+                            type="button"
+                            aria-label={`Действия с ТТН № ${waybill.number}`}
+                            title="Действия"
+                            className="p-1.5 rounded-md hover:bg-muted text-muted-foreground opacity-70 hover:opacity-100 transition-all"
+                          >
                             <MoreHorizontal className="w-4 h-4" />
                           </button>
                         </DropdownMenuTrigger>
@@ -1326,8 +1338,8 @@ export default function Waybills(props: WaybillsProps = {}) {
                           )}
                           <DropdownMenuItem onClick={() => openEdit(waybill)}><Pencil className="mr-2 w-4 h-4" /> Редактировать</DropdownMenuItem>
                           <DropdownMenuItem onClick={() => openClone(waybill)}><Copy className="mr-2 w-4 h-4" /> Дублировать на новый рейс</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => { window.open(`/api/waybills/${waybill.id}/print`, "_blank"); }}><FileSpreadsheet className="mr-2 w-4 h-4" /> Печатная форма СП-31</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => { window.location.href = `/api/waybills/${waybill.id}/xlsx`; }}><FileSpreadsheet className="mr-2 w-4 h-4" /> Скачать ТТН XLSX</DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => { window.open(API_ENDPOINTS.waybills.print(waybill.id), "_blank"); }}><FileSpreadsheet className="mr-2 w-4 h-4" /> Печатная форма СП-31</DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => { window.location.href = API_ENDPOINTS.waybills.xlsx(waybill.id); }}><FileSpreadsheet className="mr-2 w-4 h-4" /> Скачать ТТН XLSX</DropdownMenuItem>
                           <DropdownMenuItem className="text-destructive" onClick={() => {
                             if (confirm("Удалить накладную?")) deleteMutation.mutate({ id: waybill.id });
                           }}>
@@ -1594,7 +1606,7 @@ export default function Waybills(props: WaybillsProps = {}) {
                     min="0"
                     value={form.carrierTariff}
                     onChange={field("carrierTariff")}
-                    placeholder="Например, 1500"
+                    placeholder={`Например, ${DEFAULT_DEAL_CARRIER_TARIFF}`}
                     className="mt-1 bg-white font-mono"
                   />
                   <p className="mt-1 text-[11px] text-amber-900">
@@ -1631,15 +1643,15 @@ export default function Waybills(props: WaybillsProps = {}) {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <PartySelector label={partyLabels.carrier} value={form.carrierId} manualName={form.carrierName} counterparties={counterparties} onSelect={(value) => handlePartySelect("carrier", value)} onManualName={(value) => setManualPartyName("carrier", value)} onAdd={() => openQuickParty("carrier")} />
+                <PartySelector label={WAYBILL_PARTY_LABELS.carrier} value={form.carrierId} manualName={form.carrierName} counterparties={counterparties} onSelect={(value) => handlePartySelect("carrier", value)} onManualName={(value) => setManualPartyName("carrier", value)} onAdd={() => openQuickParty("carrier")} />
                 <div>
                   <Label>Водитель</Label>
                   <Input value={form.driverName} onChange={field("driverName")} placeholder="Фамилия, имя, отчество" className="mt-1" />
                 </div>
-                <PartySelector label={partyLabels.vehicleOwner} value={form.vehicleOwnerId} manualName={form.vehicleOwnerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("vehicleOwner", value)} onManualName={(value) => setManualPartyName("vehicleOwner", value)} onAdd={() => openQuickParty("vehicleOwner")} />
-                <PartySelector label={partyLabels.payer} value={form.payerId} manualName={form.payerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("payer", value)} onManualName={(value) => setManualPartyName("payer", value)} onAdd={() => openQuickParty("payer")} />
-                <PartySelector label={partyLabels.supplier} value={form.supplierId} manualName={form.supplierName} counterparties={counterparties} onSelect={(value) => handlePartySelect("supplier", value)} onManualName={(value) => setManualPartyName("supplier", value)} onAdd={() => openQuickParty("supplier")} />
-                <PartySelector label={partyLabels.buyer} value={form.buyerId} manualName={form.buyerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("buyer", value)} onManualName={(value) => setManualPartyName("buyer", value)} onAdd={() => openQuickParty("buyer")} />
+                <PartySelector label={WAYBILL_PARTY_LABELS.vehicleOwner} value={form.vehicleOwnerId} manualName={form.vehicleOwnerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("vehicleOwner", value)} onManualName={(value) => setManualPartyName("vehicleOwner", value)} onAdd={() => openQuickParty("vehicleOwner")} />
+                <PartySelector label={WAYBILL_PARTY_LABELS.payer} value={form.payerId} manualName={form.payerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("payer", value)} onManualName={(value) => setManualPartyName("payer", value)} onAdd={() => openQuickParty("payer")} />
+                <PartySelector label={WAYBILL_PARTY_LABELS.supplier} value={form.supplierId} manualName={form.supplierName} counterparties={counterparties} onSelect={(value) => handlePartySelect("supplier", value)} onManualName={(value) => setManualPartyName("supplier", value)} onAdd={() => openQuickParty("supplier")} />
+                <PartySelector label={WAYBILL_PARTY_LABELS.buyer} value={form.buyerId} manualName={form.buyerName} counterparties={counterparties} onSelect={(value) => handlePartySelect("buyer", value)} onManualName={(value) => setManualPartyName("buyer", value)} onAdd={() => openQuickParty("buyer")} />
               </div>
             </section>
 
@@ -1660,9 +1672,9 @@ export default function Waybills(props: WaybillsProps = {}) {
                   >
                     <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="sale">Продажный договор и спецификация (с экспортером) — по умолчанию</SelectItem>
-                      <SelectItem value="purchase">Закупочный договор и спецификация (с СХТП)</SelectItem>
-                      <SelectItem value="carriage">Договор перевозки (с перевозчиком)</SelectItem>
+                      <SelectItem value="sale">{PRINT_BASIS_LABELS.sale}</SelectItem>
+                      <SelectItem value="purchase">{PRINT_BASIS_LABELS.purchase}</SelectItem>
+                      <SelectItem value="carriage">{PRINT_BASIS_LABELS.carriage}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1688,7 +1700,11 @@ export default function Waybills(props: WaybillsProps = {}) {
                 <div><Label>Примечания</Label><Textarea value={form.notes} onChange={field("notes")} rows={2} className="mt-1 resize-none" /></div>
                 <div>
                   <Label>Статус</Label>
-                  <Select value={form.status} onValueChange={(value) => setForm((previous) => ({ ...previous, status: value as WaybillStatus }))}>
+                  <Select
+                    value={form.status}
+                    disabled={Boolean(editId)}
+                    onValueChange={(value) => setForm((previous) => ({ ...previous, status: value as WaybillStatus }))}
+                  >
                     <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {form.status === "delivered" ? (
@@ -1698,6 +1714,11 @@ export default function Waybills(props: WaybillsProps = {}) {
                       )}
                     </SelectContent>
                   </Select>
+                  {editId && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Статус меняется в списке ТТН или через «Закрыть ТТН».
+                    </p>
+                  )}
                 </div>
               </div>
             </section>
@@ -1754,14 +1775,14 @@ export default function Waybills(props: WaybillsProps = {}) {
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>Новый контрагент</DialogTitle>
-            <DialogDescription>После сохранения будет выбран как «{partyLabels[quickPartyRole]}».</DialogDescription>
+            <DialogDescription>После сохранения будет выбран как «{WAYBILL_PARTY_LABELS[quickPartyRole]}».</DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2"><Label>Полное наименование *</Label><Input value={quickParty.name} onChange={(event) => setQuickParty((previous) => ({ ...previous, name: event.target.value }))} className="mt-1" /></div>
             <div><Label>Краткое наименование</Label><Input value={quickParty.shortName} onChange={(event) => setQuickParty((previous) => ({ ...previous, shortName: event.target.value }))} className="mt-1" /></div>
             <div>
               <Label>Тип</Label>
-              <Select value={quickParty.type} onValueChange={(value) => setQuickParty((previous) => ({ ...previous, type: value as CounterpartyType }))}>
+              <Select value={quickParty.type} onValueChange={(value) => setQuickParty((previous) => ({ ...previous, type: value as CounterpartyOrgType }))}>
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="legal">Организация</SelectItem><SelectItem value="sole_trader">ИП</SelectItem><SelectItem value="individual">Физлицо</SelectItem></SelectContent>
               </Select>
@@ -1801,7 +1822,7 @@ export default function Waybills(props: WaybillsProps = {}) {
                   {quickPartyInfo.ogrn ? <span className="ml-2 text-muted-foreground font-mono">ОГРН: {quickPartyInfo.ogrn}</span> : null}
                 </div>
                 <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-black/5">
-                  {quickPartyInfo.source === "dadata" ? "DaData API" : quickPartyInfo.source === "egrul" ? "ЕГРЮЛ ФНС" : "Справочник ИНН"}
+                  {PARTY_LOOKUP_SOURCE_LABELS[quickPartyInfo.source]}
                 </span>
               </div>
             )}
@@ -1849,9 +1870,9 @@ export default function Waybills(props: WaybillsProps = {}) {
               >
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="purchase">Покупка (с продавцом)</SelectItem>
-                  <SelectItem value="sale">Продажа (с покупателем)</SelectItem>
-                  <SelectItem value="carriage">Перевозка (с перевозчиком)</SelectItem>
+                  <SelectItem value="purchase">{CONTRACT_KIND_LABELS.purchase} (с продавцом)</SelectItem>
+                  <SelectItem value="sale">{CONTRACT_KIND_LABELS.sale} (с покупателем)</SelectItem>
+                  <SelectItem value="carriage">{CONTRACT_KIND_LABELS.carriage} (с перевозчиком)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1865,9 +1886,9 @@ export default function Waybills(props: WaybillsProps = {}) {
               >
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="framework">Рамочный</SelectItem>
-                  <SelectItem value="one_time">Разовый</SelectItem>
-                  <SelectItem value="service">Услуги</SelectItem>
+                  {Object.entries(CONTRACT_TYPES).map(([key, label]) => (
+                    <SelectItem key={key} value={key}>{label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -2083,11 +2104,11 @@ export default function Waybills(props: WaybillsProps = {}) {
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <DetailParty label={partyLabels.supplier} party={details.supplier} fallback={details.waybill.supplierName} />
-                <DetailParty label={partyLabels.buyer} party={details.buyer} fallback={details.waybill.buyerName} />
-                <DetailParty label={partyLabels.carrier} party={details.carrier} fallback={details.waybill.carrierName} />
-                <DetailParty label={partyLabels.vehicleOwner} party={details.vehicleOwner} fallback={details.waybill.vehicleOwnerName} />
-                <DetailParty label={partyLabels.payer} party={details.payer} fallback={details.waybill.payerName} />
+                <DetailParty label={WAYBILL_PARTY_LABELS.supplier} party={details.supplier} fallback={details.waybill.supplierName} />
+                <DetailParty label={WAYBILL_PARTY_LABELS.buyer} party={details.buyer} fallback={details.waybill.buyerName} />
+                <DetailParty label={WAYBILL_PARTY_LABELS.carrier} party={details.carrier} fallback={details.waybill.carrierName} />
+                <DetailParty label={WAYBILL_PARTY_LABELS.vehicleOwner} party={details.vehicleOwner} fallback={details.waybill.vehicleOwnerName} />
+                <DetailParty label={WAYBILL_PARTY_LABELS.payer} party={details.payer} fallback={details.waybill.payerName} />
                 <div className="rounded-lg border border-border p-3">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Водитель и транспорт</p>
                   <p className="mt-1 text-sm font-medium">{details.waybill.driverName || "Не указан"}</p>
@@ -2134,7 +2155,7 @@ export default function Waybills(props: WaybillsProps = {}) {
             </div>
           )}
           <DialogFooter>
-            {detailsId && <Button variant="outline" onClick={() => { window.location.href = `/api/waybills/${detailsId}/xlsx`; }}><FileSpreadsheet /> Скачать ТТН XLSX</Button>}
+            {detailsId && <Button variant="outline" onClick={() => { window.location.href = API_ENDPOINTS.waybills.xlsx(detailsId); }}><FileSpreadsheet /> Скачать ТТН XLSX</Button>}
             <Button onClick={() => setDetailsId(null)}>Закрыть</Button>
           </DialogFooter>
         </DialogContent>

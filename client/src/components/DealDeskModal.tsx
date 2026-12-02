@@ -4,6 +4,18 @@ import { toast } from "sonner";
 import { normalizeSearchText, rankCounterpartyMatches } from "@shared/counterpartyMatcher";
 import type { DealDeskInitialData, DealDeskSourceSpecification } from "@shared/dealDeskPrefill";
 import { CarrierCombobox, CounterpartyCombobox, CropCombobox } from "@/components/CounterpartyCombobox";
+import {
+  COMBOBOX_LIMITS,
+  COMMON_DEAL_CROPS,
+  DEFAULT_CARGO_GRADE,
+  DEFAULT_CARGO_NAME,
+  DEFAULT_CURRENCY,
+  DEFAULT_DEAL_CARRIER_TARIFF,
+  DEFAULT_DEAL_PLANNED_VOLUME,
+  DEFAULT_DEAL_PURCHASE_PRICE,
+  DEFAULT_DEAL_SALE_PRICE,
+  getTodayIsoDate,
+} from "@/constants/defaults";
 
 export function getNextDealNumber(existingDeals: { number?: string }[] = []): string {
   const year = new Date().getFullYear();
@@ -132,19 +144,6 @@ interface DealDeskModalProps {
   onConsumeRecentlyCreatedCounterparty?: () => void;
 }
 
-const COMMON_CROPS = [
-  "Пшеница продовольственная 3 класс",
-  "Пшеница продовольственная 4 класс",
-  "Пшеница фуражная",
-  "Ячмень пивоваренный",
-  "Ячмень фуражный",
-  "Кукуруза фуражная",
-  "Горох продовольственный",
-  "Подсолнечник масличный",
-  "Соя товарная",
-  "Рапс яровой",
-];
-
 export function DealDeskModal({
   open,
   onClose,
@@ -166,12 +165,12 @@ export function DealDeskModal({
 }: DealDeskModalProps) {
   // Form State
   const [number, setNumber] = useState("");
-  const [cargoName, setCargoName] = useState("Пшеница продовольственная 3 класс");
-  const [cargoGrade, setCargoGrade] = useState("ГОСТ 9353-2016");
-  const [plannedVolume, setPlannedVolume] = useState("200");
-  const [purchasePrice, setPurchasePrice] = useState("14000");
-  const [carrierTariff, setCarrierTariff] = useState("1500");
-  const [salePrice, setSalePrice] = useState("17000");
+  const [cargoName, setCargoName] = useState<string>(DEFAULT_CARGO_NAME);
+  const [cargoGrade, setCargoGrade] = useState<string>(DEFAULT_CARGO_GRADE);
+  const [plannedVolume, setPlannedVolume] = useState<string>(DEFAULT_DEAL_PLANNED_VOLUME);
+  const [purchasePrice, setPurchasePrice] = useState<string>(DEFAULT_DEAL_PURCHASE_PRICE);
+  const [carrierTariff, setCarrierTariff] = useState<string>(DEFAULT_DEAL_CARRIER_TARIFF);
+  const [salePrice, setSalePrice] = useState<string>(DEFAULT_DEAL_SALE_PRICE);
   const [sellerId, setSellerId] = useState("");
   const [manualSellerName, setManualSellerName] = useState("");
   const [manualSellerVat, setManualSellerVat] = useState<"with_vat" | "without_vat">("with_vat");
@@ -183,7 +182,7 @@ export function DealDeskModal({
     Array<{ key: string; name: string; vatType: "with_vat" | "without_vat" }>
   >([]);
   const [carrierInputText, setCarrierInputText] = useState("");
-  const [startDate, setStartDate] = useState(new Date().toISOString().split("T")[0]);
+  const [startDate, setStartDate] = useState<string>(getTodayIsoDate);
   const [endDate, setEndDate] = useState("");
   const [status, setStatus] = useState<"planning" | "active" | "closing" | "completed" | "cancelled">("active");
   const [notes, setNotes] = useState("");
@@ -218,11 +217,11 @@ export function DealDeskModal({
 
     if (initialDeal) {
       setNumber(initialDeal.number || getNextDealNumber(existingDeals || []));
-      setCargoName(initialDeal.cargoName || "Пшеница продовольственная 3 класс");
-      setCargoGrade(initialDeal.cargoGrade ?? "ГОСТ 9353-2016");
+      setCargoName(initialDeal.cargoName || DEFAULT_CARGO_NAME);
+      setCargoGrade(initialDeal.cargoGrade ?? DEFAULT_CARGO_GRADE);
       setPlannedVolume(initialDeal.plannedVolume ?? "");
       setPurchasePrice(initialDeal.purchasePrice ?? "");
-      setCarrierTariff(initialDeal.carrierTariff ?? "1500");
+      setCarrierTariff(initialDeal.carrierTariff ?? DEFAULT_DEAL_CARRIER_TARIFF);
       setSalePrice(initialDeal.salePrice ?? "");
       setSellerId(initialDeal.sellerId || "");
       setManualSellerName("");
@@ -238,7 +237,7 @@ export function DealDeskModal({
       setCarrierIds(initialCarriers);
       setManualCarriers([]);
       setCarrierInputText("");
-      setStartDate(initialDeal.startDate || new Date().toISOString().split("T")[0]);
+      setStartDate(initialDeal.startDate || getTodayIsoDate());
       setEndDate(initialDeal.endDate || "");
       setStatus(initialDeal.status || "active");
       setNotes(initialDeal.notes || "");
@@ -250,12 +249,12 @@ export function DealDeskModal({
     } else {
       // New deal: generate fresh next sequential deal number and reset all fields
       setNumber(getNextDealNumber(existingDeals || []));
-      setCargoName("Пшеница продовольственная 3 класс");
-      setCargoGrade("ГОСТ 9353-2016");
-      setPlannedVolume("200");
-      setPurchasePrice("14000");
-      setCarrierTariff("1500");
-      setSalePrice("17000");
+      setCargoName(DEFAULT_CARGO_NAME);
+      setCargoGrade(DEFAULT_CARGO_GRADE);
+      setPlannedVolume(DEFAULT_DEAL_PLANNED_VOLUME);
+      setPurchasePrice(DEFAULT_DEAL_PURCHASE_PRICE);
+      setCarrierTariff(DEFAULT_DEAL_CARRIER_TARIFF);
+      setSalePrice(DEFAULT_DEAL_SALE_PRICE);
       setSellerId("");
       setManualSellerName("");
       setManualSellerVat("with_vat");
@@ -265,7 +264,7 @@ export function DealDeskModal({
       setCarrierIds([]);
       setManualCarriers([]);
       setCarrierInputText("");
-      setStartDate(new Date().toISOString().split("T")[0]);
+      setStartDate(getTodayIsoDate());
       setEndDate("");
       setStatus("active");
       setNotes("");
@@ -306,7 +305,7 @@ export function DealDeskModal({
   const carriers = useMemo(() => counterparties.filter((c) => c.businessRole === "carrier"), [counterparties]);
 
   const cropOptions = useMemo(() => {
-    const merged: string[] = [...COMMON_CROPS];
+    const merged: string[] = [...COMMON_DEAL_CROPS];
     const seen = new Set(merged.map((c) => normalizeSearchText(c)));
     const pushIfNew = (val?: string | null) => {
       const trimmed = val?.trim();
@@ -530,7 +529,7 @@ export function DealDeskModal({
     const trimmed = rawName.trim();
     if (!trimmed) return;
     const norm = normalizeSearchText(trimmed);
-    const existingHit = rankCounterpartyMatches(carriers, trimmed, 5).find((entry) => entry.exactMatch);
+    const existingHit = rankCounterpartyMatches(carriers, trimmed, COMBOBOX_LIMITS.EXACT_CHECK_LIMIT).find((entry) => entry.exactMatch);
     if (existingHit) {
       const idStr = String(existingHit.item.id);
       if (!carrierIds.includes(idStr)) {
@@ -595,7 +594,7 @@ export function DealDeskModal({
 
     const pendingCarrierText = carrierInputText.trim();
     if (pendingCarrierText) {
-      const existingCarrierHit = rankCounterpartyMatches(carriers, pendingCarrierText, 5).find(
+      const existingCarrierHit = rankCounterpartyMatches(carriers, pendingCarrierText, COMBOBOX_LIMITS.EXACT_CHECK_LIMIT).find(
         (entry) => entry.exactMatch,
       );
       if (existingCarrierHit) {
@@ -623,7 +622,7 @@ export function DealDeskModal({
           plannedVolume: plannedVolume || undefined,
           purchasePrice: purchasePrice || undefined,
           salePrice: salePrice || undefined,
-          currency: "RUB",
+          currency: DEFAULT_CURRENCY,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           status,

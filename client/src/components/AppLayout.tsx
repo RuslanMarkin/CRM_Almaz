@@ -1,3 +1,4 @@
+import { ROUTES } from "@/constants/routes";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/version";
 import {
@@ -14,11 +15,11 @@ import { useState } from "react";
 import { Link, useLocation } from "wouter";
 
 const navItems = [
-  { href: "/dashboard", label: "Дашборд", icon: LayoutDashboard },
-  { href: "/counterparties", label: "Контрагенты", icon: Building2 },
-  { href: "/contracts", label: "Договоры", icon: BookOpen },
-  { href: "/specifications", label: "Спецификации", icon: ScrollText },
-  { href: "/waybills", label: "Накладные", icon: Truck },
+  { href: ROUTES.DASHBOARD, label: "Дашборд", icon: LayoutDashboard },
+  { href: ROUTES.COUNTERPARTIES, label: "Контрагенты", icon: Building2 },
+  { href: ROUTES.CONTRACTS, label: "Договоры", icon: BookOpen },
+  { href: ROUTES.SPECIFICATIONS, label: "Спецификации", icon: ScrollText },
+  { href: ROUTES.WAYBILLS, label: "Накладные", icon: Truck },
 ];
 
 interface AppLayoutProps {
@@ -75,10 +76,10 @@ export function AppLayout({ children }: AppLayoutProps) {
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive =
-                item.href === "/dashboard"
-                  ? location === "/" || location === "/dashboard"
-                  : item.href === "/waybills"
-                    ? location.startsWith("/waybills") || location.startsWith("/ttn")
+                item.href === ROUTES.DASHBOARD
+                  ? location === ROUTES.HOME || location === ROUTES.DASHBOARD
+                  : item.href === ROUTES.WAYBILLS
+                    ? location.startsWith(ROUTES.WAYBILLS) || location.startsWith(ROUTES.TTN)
                     : location.startsWith(item.href);
               return (
                 <Link

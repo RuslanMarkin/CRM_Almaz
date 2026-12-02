@@ -1,16 +1,8 @@
 import { Button } from "@/components/ui/button";
+import { RECYCLE_BIN_ENTITY_LABELS } from "@/constants/domain";
 import { trpc } from "@/lib/trpc";
 import { ArchiveRestore, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-
-const entityLabels = {
-  counterparty: "Контрагент",
-  contract: "Договор",
-  deal: "Сделка",
-  specification: "Спецификация",
-  waybill: "ТТН",
-  attachment: "Файл",
-} as const;
 
 export default function RecycleBin() {
   const utils = trpc.useUtils();
@@ -52,7 +44,7 @@ export default function RecycleBin() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-foreground">{record.label}</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    {entityLabels[record.entityType]} · удалено {new Date(record.deletedAt).toLocaleString("ru-RU")}
+                    {RECYCLE_BIN_ENTITY_LABELS[record.entityType]} · удалено {new Date(record.deletedAt).toLocaleString("ru-RU")}
                   </p>
                 </div>
                 <Button

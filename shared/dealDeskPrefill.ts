@@ -1,4 +1,13 @@
-export type DealContractKind = "purchase" | "sale" | "carriage";
+import {
+  DEFAULT_CARGO_GRADE,
+  DEFAULT_CARRIER_TARIFF,
+  DEFAULT_CURRENCY,
+  DEFAULT_PREFILL_CARGO_NAME,
+  type ContractKind,
+  type DealStatus,
+} from "./const";
+
+export type DealContractKind = ContractKind;
 
 export interface CreatedSpecificationPayload {
   id: number;
@@ -41,7 +50,7 @@ export interface DealDeskInitialData {
   currency: string;
   startDate: string;
   endDate: string;
-  status: "planning" | "active" | "closing" | "completed" | "cancelled";
+  status: DealStatus;
   notes: string;
   specificationIds?: number[];
   loadingAddress?: string;
@@ -104,13 +113,13 @@ export function buildDealDeskInitialFromSpecification(
     buyerId,
     carrierId,
     carrierIds,
-    cargoName: spec.cargoName?.trim() || "Пшеница продовольственная 3 класс",
-    cargoGrade: "ГОСТ 9353-2016",
+    cargoName: spec.cargoName?.trim() || DEFAULT_PREFILL_CARGO_NAME,
+    cargoGrade: DEFAULT_CARGO_GRADE,
     plannedVolume: spec.volumeTotal?.trim() ?? "",
     purchasePrice: resolvedKind === "purchase" ? priceStr : "",
     salePrice: resolvedKind === "sale" ? priceStr : "",
-    carrierTariff: resolvedKind === "carriage" && priceStr ? priceStr : "1500",
-    currency: "RUB",
+    carrierTariff: resolvedKind === "carriage" && priceStr ? priceStr : DEFAULT_CARRIER_TARIFF,
+    currency: DEFAULT_CURRENCY,
     startDate: spec.startDate || today,
     endDate: spec.endDate || "",
     status: "active",

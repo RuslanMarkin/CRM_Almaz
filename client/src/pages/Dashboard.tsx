@@ -1,3 +1,4 @@
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
 import { BookOpen, Building2, ScrollText, Truck, TrendingUp, ArrowRight } from "lucide-react";
 import { Link } from "wouter";
@@ -7,7 +8,7 @@ const statCards = [
     label: "Контрагенты",
     key: "counterparties" as const,
     icon: Building2,
-    href: "/counterparties",
+    href: ROUTES.COUNTERPARTIES,
     color: "from-blue-50 to-indigo-50",
     iconColor: "text-indigo-600",
     iconBg: "bg-indigo-100",
@@ -16,7 +17,7 @@ const statCards = [
     label: "Договоры",
     key: "contracts" as const,
     icon: BookOpen,
-    href: "/contracts",
+    href: ROUTES.CONTRACTS,
     color: "from-emerald-50 to-teal-50",
     iconColor: "text-teal-600",
     iconBg: "bg-teal-100",
@@ -25,7 +26,7 @@ const statCards = [
     label: "Спецификации",
     key: "specifications" as const,
     icon: ScrollText,
-    href: "/specifications",
+    href: ROUTES.SPECIFICATIONS,
     color: "from-amber-50 to-orange-50",
     iconColor: "text-amber-600",
     iconBg: "bg-amber-100",
@@ -34,7 +35,7 @@ const statCards = [
     label: "Накладные",
     key: "waybills" as const,
     icon: Truck,
-    href: "/waybills",
+    href: ROUTES.WAYBILLS,
     color: "from-purple-50 to-violet-50",
     iconColor: "text-violet-600",
     iconBg: "bg-violet-100",
@@ -98,10 +99,10 @@ export default function Dashboard() {
           </div>
           <div className="space-y-2">
             {[
-              { href: "/counterparties?create=1", label: "Добавить контрагента", icon: Building2 },
-              { href: "/contracts?create=1", label: "Создать договор", icon: BookOpen },
-              { href: "/specifications?create=1", label: "Новая спецификация", icon: ScrollText },
-              { href: "/waybills?create=1", label: "Оформить накладную", icon: Truck },
+              { href: `${ROUTES.COUNTERPARTIES}?create=1`, label: "Добавить контрагента", icon: Building2 },
+              { href: `${ROUTES.CONTRACTS}?create=1`, label: "Создать договор", icon: BookOpen },
+              { href: `${ROUTES.SPECIFICATIONS}?create=1`, label: "Новая спецификация", icon: ScrollText },
+              { href: `${ROUTES.WAYBILLS}?create=1`, label: "Оформить накладную", icon: Truck },
             ].map((action) => {
               const Icon = action.icon;
               return (
