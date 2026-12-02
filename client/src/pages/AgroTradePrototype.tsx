@@ -645,14 +645,16 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
     const buyerContract = contracts.find((item) => item.contract.counterpartyId === deal.buyerId && item.contract.contractKind === "sale");
     const saleContract = linkedContracts.find((item) => item.contract.contractKind === "sale") ?? buyerContract;
 
-    const weightProblemWaybill = linkedWaybills.find((waybill) => (
+    const activeWaybills = linkedWaybills.filter((waybill) => waybill.status !== "cancelled");
+
+    const weightProblemWaybill = activeWaybills.find((waybill) => (
       waybill.status === "delivered" && (
         waybill.dispatchedWeight === null || waybill.receivedWeight === null ||
         Math.abs(decimal(waybill.dispatchedWeight) - decimal(waybill.receivedWeight)) > WEIGHT_TOLERANCE_TONS
       )
     )) ?? null;
     const weightProblem = Boolean(weightProblemWaybill);
-    const allWaybillsClosed = linkedWaybills.length > 0 && linkedWaybills.every((waybill) => (
+    const allWaybillsClosed = activeWaybills.length > 0 && activeWaybills.every((waybill) => (
       waybill.status === "delivered" && waybill.dispatchedWeight !== null && waybill.receivedWeight !== null
     ));
 
@@ -681,7 +683,7 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       firstSellerId: economics.sellers[0]?.sellerId ?? null,
       carriersFromWaybillsCount: economics.carriers.length,
       dealCarriersCount: dealCarrierIds.length,
-      waybills: linkedWaybills.map((w) => ({
+      waybills: activeWaybills.map((w) => ({
         id: w.id,
         status: w.status,
         dispatchedWeight: w.dispatchedWeight,
@@ -726,23 +728,23 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
       {
         key: "waybill_shipment" as DealStageKey,
         title: "Отгрузка по ТТН",
-        detail: linkedWaybills.length
-          ? `ТТН: ${linkedWaybills.length} · ${formatTons(economics.shippedOrAssignedTons)} из ${formatTons(economics.plannedVolumeTons)}${linkedWaybills.filter((w) => w.status === "in_transit").length ? `, в пути: ${linkedWaybills.filter((w) => w.status === "in_transit").length}` : ""}`
+        detail: activeWaybills.length
+          ? `ТТН: ${activeWaybills.length} · ${formatTons(economics.shippedOrAssignedTons)} из ${formatTons(economics.plannedVolumeTons)}${activeWaybills.filter((w) => w.status === "in_transit").length ? `, в пути: ${activeWaybills.filter((w) => w.status === "in_transit").length}` : ""}`
           : "ТТН ещё не оформлены",
-        state: linkedWaybills.length ? ("complete" as const) : ("waiting" as const),
+        state: activeWaybills.length ? ("complete" as const) : ("waiting" as const),
         resolvedAction: resolveDealStageAction("waybill_shipment", stageActionContext),
       },
       {
         key: "closure_weight" as DealStageKey,
         title: "Закрытие и вес",
-        detail: !linkedWaybills.length
+        detail: !activeWaybills.length
           ? "Ожидается закрытие ТТН"
           : weightProblem
             ? "Есть расхождения по весу"
             : allWaybillsClosed
               ? "Все ТТН закрыты без расхождений"
               : "ТТН ещё в пути / ожидают приёмки",
-        state: !linkedWaybills.length
+        state: !activeWaybills.length
           ? ("waiting" as const)
           : weightProblem
             ? ("attention" as const)
@@ -2987,21 +2989,24 @@ export default function AgroTradePrototype({ initialView = "dashboard", initialC
                   >
                     <span>{index + 1}</span>
                     <div><b>{stage.title}</b><small>{stage.detail}</small></div>
-                    <div className="agro-deal-stage-right">
-                      <strong className="agro-deal-stage-status">
-                        {DEAL_STAGE_STATE_LABELS[stage.state]}
-                      </strong>
-                      <button
-                        type="button"
-                        className={stage.resolvedAction.prominent ? "agro-btn small agro-stage-action-btn" : "agro-btn ghost small agro-stage-action-btn"}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          executeDealStageAction(stage.resolvedAction.action);
-                        }}
-                      >
-                        {stage.resolvedAction.label}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      title={stage.resolvedAction.label}
+                      aria-label={`${DEAL_STAGE_STATE_LABELS[stage.state]}: ${stage.resolvedAction.label}`}
+                      className={
+                        stage.state === "waiting"
+                          ? "agro-btn small agro-stage-status-btn waiting"
+                          : stage.state === "attention"
+                            ? "agro-btn small agro-stage-status-btn attention"
+                            : "agro-btn ghost small agro-stage-status-btn complete"
+                      }
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        executeDealStageAction(stage.resolvedAction.action);
+                      }}
+                    >
+                      {DEAL_STAGE_STATE_LABELS[stage.state]}
+                    </button>
                   </div>
                 ))}
               </div>
@@ -4002,13 +4007,13 @@ const agroStyles = `
 .agro-deal-stage>span{width:22px; height:22px; display:grid; place-items:center; border-radius:50%; background:var(--line); color:var(--soil-soft); font-size:11px; font-weight:700;}
 .agro-deal-stage.complete>span{background:var(--leaf); color:#fff;}
 .agro-deal-stage.attention>span{background:var(--rust); color:#fff;}
-.agro-deal-stage div:not(.agro-deal-stage-right){display:grid; gap:2px;}
+.agro-deal-stage>div{display:grid; gap:2px;}
 .agro-deal-stage small{color:var(--soil-soft); font-size:11.5px;}
-.agro-deal-stage-right{display:flex; align-items:center; gap:10px; flex-shrink:0;}
-.agro-deal-stage-status{font-size:11px; color:var(--soil-soft); text-align:right;}
-.agro-deal-stage.complete .agro-deal-stage-status{color:var(--leaf);}
-.agro-deal-stage.attention .agro-deal-stage-status{color:var(--rust);}
-.agro-stage-action-btn{padding:5px 11px; font-size:11.5px;}
+.agro-stage-status-btn{min-width:104px; justify-content:center; padding:6px 14px; font-size:12px;}
+.agro-stage-status-btn.attention{background:var(--rust); border-color:var(--rust); color:#fff;}
+.agro-stage-status-btn.attention:hover{filter:brightness(.94);}
+.agro-stage-status-btn.complete{color:var(--leaf); border-color:rgba(15,118,110,.35); background:rgba(15,118,110,.06);}
+.agro-stage-status-btn.complete:hover{background:rgba(15,118,110,.12);}
 .agro-linked-documents{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:12px;}
 .agro-linked-documents div{border-bottom:2px solid var(--line); padding:8px 0; display:grid; gap:3px;}
 .agro-linked-documents span{font-size:11px; color:var(--soil-soft);}
@@ -4112,7 +4117,6 @@ const agroStyles = `
   .agro-kpi-row,.agro-reference-grid,.agro-dashboard-grid,.agro-deal-summary,.agro-linked-documents{grid-template-columns:1fr;}
   .agro-deal-card{align-items:flex-start; flex-direction:column;}
   .agro-deal-progress{align-items:flex-start;}
-  .agro-deal-stage-right{flex-direction:column; align-items:flex-end; gap:4px;}
   .agro-document-row{grid-template-columns:auto 1fr;}
   .agro-document-row span:not(.agro-tag){grid-column:2;}
   .agro-document-row time{grid-column:2;}

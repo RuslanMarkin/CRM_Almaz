@@ -52,7 +52,7 @@ export const DEAL_STATUS_LABELS: Record<DealStatus, string> = {
 export const DEAL_STAGE_STATE_LABELS = {
   complete: "Готово",
   attention: "Внимание",
-  waiting: "Ожидается",
+  waiting: "Ожидание",
 } as const;
 
 export const COUNTERPARTY_TYPES: Record<CounterpartyOrgType, string> = {
