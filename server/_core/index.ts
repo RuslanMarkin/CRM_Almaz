@@ -320,8 +320,11 @@ async function startServer() {
     next(err);
   });
 
-  // development mode uses Vite, production mode uses static files
-  if (ENV.nodeEnv === "development") {
+  // development mode uses Vite, production mode uses static files.
+  // Keep literal `process.env.NODE_ENV === "development"` so esbuild
+  // (`--define:process.env.NODE_ENV='"production"'`) tree-shakes `./vite` and
+  // its devDependencies out of the production `dist/index.js` bundle.
+  if (process.env.NODE_ENV === "development") {
     const { setupVite } = await import("./vite");
     await setupVite(app, server);
   } else {
