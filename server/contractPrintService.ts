@@ -1,3 +1,11 @@
+import {
+  CONTRACT_KIND_LABELS,
+  CONTRACT_STATUS_LABELS,
+  CONTRACT_TYPE_LABELS,
+  DEFAULT_CURRENCY,
+  DEFAULT_LOCALE,
+} from "@shared/const";
+
 export interface ContractPrintData {
   contract: {
     number?: string | null;
@@ -49,25 +57,9 @@ export interface ContractPrintData {
   } | null;
 }
 
-const TYPE_LABELS: Record<string, string> = {
-  framework: "Рамочный",
-  one_time: "Разовый",
-  service: "Услуги",
-};
-
-const CONTRACT_KIND_LABELS: Record<string, string> = {
-  purchase: "Покупка",
-  sale: "Продажа",
-  carriage: "Перевозка",
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  draft: "Черновик",
-  active: "Активный",
-  suspended: "Приостановлен",
-  completed: "Завершён",
-  terminated: "Расторгнут",
-};
+const TYPE_LABELS: Record<string, string> = CONTRACT_TYPE_LABELS;
+const KIND_LABELS: Record<string, string> = CONTRACT_KIND_LABELS;
+const STATUS_LABELS: Record<string, string> = CONTRACT_STATUS_LABELS;
 
 function escapeHtml(value: unknown): string {
   const str = String(value ?? "");
@@ -93,7 +85,7 @@ function formatDate(value: Date | string | null | undefined): string {
   if (!value) return "—";
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString("ru-RU", {
+  return date.toLocaleDateString(DEFAULT_LOCALE, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -104,11 +96,11 @@ function formatAmount(value: string | number | null | undefined, currency: strin
   if (value === null || value === undefined || value === "") return "—";
   const numeric = typeof value === "number" ? value : Number(String(value).replace(",", "."));
   if (Number.isNaN(numeric)) return asText(value);
-  const amount = new Intl.NumberFormat("ru-RU", {
+  const amount = new Intl.NumberFormat(DEFAULT_LOCALE, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(numeric);
-  return `${amount} ${currency || "RUB"}`;
+  return `${amount} ${currency || DEFAULT_CURRENCY}`;
 }
 
 export function generateContractPrintHtml(data: ContractPrintData): string {
@@ -116,7 +108,7 @@ export function generateContractPrintHtml(data: ContractPrintData): string {
   const cp = data.counterparty;
   const organization = data.organization;
 
-  const contractType = CONTRACT_KIND_LABELS[String(contract.contractKind ?? "")] ?? TYPE_LABELS[String(contract.type ?? "")] ?? asText(contract.type);
+  const contractType = KIND_LABELS[String(contract.contractKind ?? "")] ?? TYPE_LABELS[String(contract.type ?? "")] ?? asText(contract.type);
   const contractStatus = STATUS_LABELS[String(contract.status ?? "")] ?? asText(contract.status);
   const contractNumber = asText(contract.number);
   const contractSubject = asText(contract.subject);
@@ -135,7 +127,7 @@ export function generateContractPrintHtml(data: ContractPrintData): string {
     : contract.contractKind === "sale"
       ? { organization: "Продавец", counterparty: "Покупатель" }
       : { organization: "Заказчик перевозки", counterparty: "Перевозчик" };
-  const now = new Date().toLocaleString("ru-RU");
+  const now = new Date().toLocaleString(DEFAULT_LOCALE);
 
   return `<!doctype html>
 <html lang="ru">

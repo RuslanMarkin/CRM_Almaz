@@ -1,3 +1,5 @@
+import { DEFAULT_CURRENCY, DEFAULT_PACKAGE_TYPE, type PrintBasisKind } from "./const";
+
 export interface WaybillSourceLike {
   id?: number;
   number?: string | null;
@@ -14,7 +16,7 @@ export interface WaybillSourceLike {
   carrierId?: number | null;
   carrierName?: string | null;
   carrierTariff?: string | null;
-  printBasisKind?: "sale" | "purchase" | "carriage" | null;
+  printBasisKind?: PrintBasisKind | null;
   vehicleOwnerId?: number | null;
   vehicleOwnerName?: string | null;
   payerId?: number | null;
@@ -59,7 +61,7 @@ export interface WaybillClonedFormData {
   carrierId: string;
   carrierName: string;
   carrierTariff: string;
-  printBasisKind: "sale" | "purchase" | "carriage";
+  printBasisKind: PrintBasisKind;
   vehicleOwnerId: string;
   vehicleOwnerName: string;
   payerId: string;
@@ -138,10 +140,10 @@ export function cloneWaybillForNewTrip(
     cargoGrade: source.cargoGrade ?? "",
     impurityPercent: source.impurityPercent ?? "",
     moisturePercent: source.moisturePercent ?? "",
-    packageType: source.packageType ?? "н/у",
+    packageType: source.packageType ?? DEFAULT_PACKAGE_TYPE,
     cargoClass: source.cargoClass ?? "",
     pricePerUnit: source.pricePerUnit ?? "",
-    currency: source.currency ?? "RUB",
+    currency: source.currency ?? DEFAULT_CURRENCY,
     status: "draft",
     waybillDate: targetDate || new Date().toISOString().split("T")[0],
     declarationInfo: source.declarationInfo ?? "",

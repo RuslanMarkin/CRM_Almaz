@@ -1,8 +1,30 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { COOKIE_NAME } from "@shared/const";
+import {
+  ATTACHMENT_DOCUMENT_KIND_VALUES,
+  ATTACHMENT_ENTITY_TYPE_VALUES,
+  CONTRACT_KIND_LABELS,
+  CONTRACT_KIND_VALUES,
+  CONTRACT_STATUS_VALUES,
+  CONTRACT_TYPE_VALUES,
+  COOKIE_NAME,
+  COUNTERPARTY_ROLE_LABELS,
+  COUNTERPARTY_ROLE_VALUES,
+  COUNTERPARTY_TYPE_VALUES,
+  DEAL_STATUS_VALUES,
+  DEFAULT_CURRENCY,
+  DEFAULT_WEIGHT_UNIT,
+  MAX_ATTACHMENT_CONTENT_TYPE_LENGTH,
+  MAX_ATTACHMENT_FILENAME_LENGTH,
+  MAX_ATTACHMENT_SIZE_BYTES,
+  PRINT_BASIS_KIND_VALUES,
+  RECOVERABLE_ENTITY_VALUES,
+  SPECIFICATION_STATUS_VALUES,
+  WAYBILL_STATUS_VALUES,
+} from "@shared/const";
 import { counterpartyStatusInputSchema } from "@shared/counterpartyStatus";
 import { counterpartyVatInputSchema } from "@shared/counterpartyVat";
+import { SERVER_CONFIG } from "./_core/config";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { anonymousProcedure, publicProcedure, router } from "./_core/trpc";
@@ -55,26 +77,37 @@ import { deleteAttachmentObject, uploadAttachment, usesS3AttachmentStorage } fro
 import { isDaDataConfigured, lookupBankByBik } from "./bankLookupService";
 import { lookupPartyByInn } from "./partyLookupService";
 
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 const loginFailures = new Map<string, { count: number; startedAt: number; blockedUntil?: number }>();
+
+function pruneExpiredLoginFailures(now: number) {
+  const windowMs = SERVER_CONFIG.auth.loginRateLimitWindowMs;
+  if (loginFailures.size < SERVER_CONFIG.auth.loginRateLimitMaxTrackedIps) return;
+  loginFailures.forEach((attempt, trackedIp) => {
+    const expired = now - attempt.startedAt > windowMs && (!attempt.blockedUntil || attempt.blockedUntil <= now);
+    if (expired) {
+      loginFailures.delete(trackedIp);
+    }
+  });
+}
 
 function isLoginBlocked(ip: string): boolean {
   const attempt = loginFailures.get(ip);
   if (!attempt) return false;
   const now = Date.now();
   if (attempt.blockedUntil && attempt.blockedUntil > now) return true;
-  if (now - attempt.startedAt > LOGIN_WINDOW_MS) loginFailures.delete(ip);
+  if (now - attempt.startedAt > SERVER_CONFIG.auth.loginRateLimitWindowMs) loginFailures.delete(ip);
   return false;
 }
 
 function recordFailedLogin(ip: string) {
   const now = Date.now();
+  const windowMs = SERVER_CONFIG.auth.loginRateLimitWindowMs;
+  pruneExpiredLoginFailures(now);
   const existing = loginFailures.get(ip);
-  const attempt = !existing || now - existing.startedAt > LOGIN_WINDOW_MS
+  const attempt = !existing || now - existing.startedAt > windowMs
     ? { count: 1, startedAt: now }
     : { ...existing, count: existing.count + 1 };
-  if (attempt.count >= MAX_FAILED_LOGIN_ATTEMPTS) attempt.blockedUntil = now + LOGIN_WINDOW_MS;
+  if (attempt.count >= SERVER_CONFIG.auth.loginMaxFailedAttempts) attempt.blockedUntil = now + windowMs;
   loginFailures.set(ip, attempt);
 }
 
@@ -83,8 +116,8 @@ function recordFailedLogin(ip: string) {
 const counterpartyInput = z.object({
   name: z.string().min(1),
   shortName: z.string().optional(),
-  type: z.enum(["legal", "individual", "sole_trader"]).default("legal"),
-  businessRole: z.enum(["seller", "buyer", "carrier"]),
+  type: z.enum(COUNTERPARTY_TYPE_VALUES).default("legal"),
+  businessRole: z.enum(COUNTERPARTY_ROLE_VALUES),
   vatType: counterpartyVatInputSchema,
   status: counterpartyStatusInputSchema,
   region: z.string().optional(),
@@ -112,14 +145,14 @@ const counterpartyInput = z.object({
 const contractInput = z.object({
   number: z.string().min(1),
   counterpartyId: z.number().int().positive(),
-  contractKind: z.enum(["purchase", "sale", "carriage"]),
-  type: z.enum(["framework", "one_time", "service"]).default("framework"),
+  contractKind: z.enum(CONTRACT_KIND_VALUES),
+  type: z.enum(CONTRACT_TYPE_VALUES).default("framework"),
   subject: z.string().optional(),
   startDate: z.date().optional(),
   endDate: z.date().optional(),
   amount: z.string().optional(),
-  currency: z.string().default("RUB"),
-  status: z.enum(["draft", "active", "suspended", "completed", "terminated"]).default("draft"),
+  currency: z.string().default(DEFAULT_CURRENCY),
+  status: z.enum(CONTRACT_STATUS_VALUES).default("draft"),
   notes: z.string().optional(),
 });
 
@@ -132,13 +165,13 @@ const specificationInput = z.object({
   unloadingAddress: z.string().optional(),
   cargoName: z.string().optional(),
   pricePerUnit: z.string().optional(),
-  unit: z.string().default("т"),
-  currency: z.string().default("RUB"),
+  unit: z.string().default(DEFAULT_WEIGHT_UNIT),
+  currency: z.string().default(DEFAULT_CURRENCY),
   volumeTotal: z.string().optional(),
   volumeShipped: z.string().optional(),
   startDate: z.date().optional(),
   endDate: z.date().optional(),
-  status: z.enum(["draft", "active", "completed", "cancelled"]).default("draft"),
+  status: z.enum(SPECIFICATION_STATUS_VALUES).default("draft"),
   notes: z.string().optional(),
   vatRate: z.string().optional(),
 });
@@ -156,10 +189,10 @@ const dealInput = z.object({
   plannedVolume: z.string().optional(),
   purchasePrice: z.string().optional(),
   salePrice: z.string().optional(),
-  currency: z.string().default("RUB"),
+  currency: z.string().default(DEFAULT_CURRENCY),
   startDate: z.date().optional(),
   endDate: z.date().optional(),
-  status: z.enum(["planning", "active", "closing", "completed", "cancelled"]).default("planning"),
+  status: z.enum(DEAL_STATUS_VALUES).default("planning"),
   notes: z.string().optional(),
 });
 
@@ -177,7 +210,7 @@ const waybillInput = z.object({
   carrierId: z.number().int().positive().optional(),
   carrierName: z.string().optional(),
   carrierTariff: z.string().optional(),
-  printBasisKind: z.enum(["sale", "purchase", "carriage"]).optional(),
+  printBasisKind: z.enum(PRINT_BASIS_KIND_VALUES).optional(),
   vehicleOwnerId: z.number().int().positive().optional(),
   vehicleOwnerName: z.string().optional(),
   payerId: z.number().int().positive().optional(),
@@ -200,8 +233,8 @@ const waybillInput = z.object({
   quantity: z.string().optional(),
   cargoClass: z.string().optional(),
   pricePerUnit: z.string().optional(),
-  currency: z.string().default("RUB"),
-  status: z.enum(["draft", "in_transit", "delivered", "cancelled"]).default("draft"),
+  currency: z.string().default(DEFAULT_CURRENCY),
+  status: z.enum(WAYBILL_STATUS_VALUES).default("draft"),
   waybillDate: z.date().optional(),
   declarationInfo: z.string().optional(),
   notes: z.string().optional(),
@@ -222,16 +255,16 @@ const waybillClosureInput = z.object({
   closureNotes: z.string().max(5000).optional(),
 });
 
-const attachmentEntityType = z.enum(["contract", "specification", "counterparty", "organization"]);
-const attachmentDocumentKind = z.enum(["contract_scan", "specification_scan", "statutory_document", "other"]);
+const attachmentEntityType = z.enum(ATTACHMENT_ENTITY_TYPE_VALUES);
+const attachmentDocumentKind = z.enum(ATTACHMENT_DOCUMENT_KIND_VALUES);
 const attachmentInput = z.object({
   entityType: attachmentEntityType,
   entityId: z.number().int().positive(),
   documentKind: attachmentDocumentKind.default("other"),
   specificationId: z.number().int().positive().optional(),
-  fileName: z.string().trim().min(1).max(512),
-  contentType: z.string().trim().min(1).max(128),
-  size: z.number().int().positive().max(15 * 1024 * 1024),
+  fileName: z.string().trim().min(1).max(MAX_ATTACHMENT_FILENAME_LENGTH),
+  contentType: z.string().trim().min(1).max(MAX_ATTACHMENT_CONTENT_TYPE_LENGTH),
+  size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE_BYTES),
   dataUrl: z.string().min(1),
 });
 
@@ -281,10 +314,9 @@ async function assertCounterpartyMatchesContractKind(
   }
   const expectedRole = requiredRoleByContractKind[contractKind];
   if (counterparty.businessRole !== expectedRole) {
-    const labels = { seller: "продавец", buyer: "покупатель", carrier: "перевозчик" };
     throw new TRPCError({
       code: "BAD_REQUEST",
-      message: `Для договора «${contractKind === "purchase" ? "Покупка" : contractKind === "sale" ? "Продажа" : "Перевозка"}» выберите контрагента с ролью «${labels[expectedRole]}»`,
+      message: `Для договора «${CONTRACT_KIND_LABELS[contractKind]}» выберите контрагента с ролью «${COUNTERPARTY_ROLE_LABELS[expectedRole]}»`,
     });
   }
 }
@@ -313,9 +345,9 @@ async function assertDealParties(input: {
   }
 
   const parties = [
-    ...Array.from(allSellerIds).map((id) => ({ id, role: "seller" as const, label: "продавец" })),
-    { id: input.buyerId, role: "buyer" as const, label: "покупатель" },
-    ...Array.from(allCarrierIds).map((id) => ({ id, role: "carrier" as const, label: "перевозчик" })),
+    ...Array.from(allSellerIds).map((id) => ({ id, role: "seller" as const, label: COUNTERPARTY_ROLE_LABELS.seller })),
+    { id: input.buyerId, role: "buyer" as const, label: COUNTERPARTY_ROLE_LABELS.buyer },
+    ...Array.from(allCarrierIds).map((id) => ({ id, role: "carrier" as const, label: COUNTERPARTY_ROLE_LABELS.carrier })),
   ];
 
   for (const party of parties) {
@@ -494,7 +526,7 @@ export const appRouter = router({
       .input(
         z.object({
           id: z.number(),
-          status: z.enum(["draft", "active", "suspended", "completed", "terminated"]),
+          status: z.enum(CONTRACT_STATUS_VALUES),
         })
       )
       .mutation(({ input }) => updateContract(input.id, { status: input.status })),
@@ -621,7 +653,7 @@ export const appRouter = router({
             sellerId: input.data.sellerId !== undefined ? input.data.sellerId : existing.sellerId,
             sellerIds: input.data.sellerIds,
             buyerId: input.data.buyerId ?? existing.buyerId,
-            carrierId: input.data.carrierId ?? existing.carrierId ?? undefined,
+            carrierId: input.data.carrierId !== undefined ? input.data.carrierId : existing.carrierId,
             carrierIds: input.data.carrierIds,
           });
         }
@@ -672,7 +704,7 @@ export const appRouter = router({
       .input(
         z.object({
           id: z.number(),
-          status: z.enum(["draft", "active", "completed", "cancelled"]),
+          status: z.enum(SPECIFICATION_STATUS_VALUES),
         })
       )
       .mutation(({ input }) => updateSpecification(input.id, { status: input.status })),
@@ -719,10 +751,10 @@ export const appRouter = router({
 
     delete: publicProcedure
       .input(z.object({ id: z.number().int().positive() }))
-      .mutation(async ({ input, ctx }) => {
+      .mutation(({ input, ctx }) =>
         // The object itself stays in versioned S3 storage while the attachment is in the bin.
-        return deleteDocumentAttachment(input.id, ctx.user.name);
-      }),
+        runSoftDelete(() => deleteDocumentAttachment(input.id, ctx.user.name), "Не удалось удалить файл"),
+      ),
   }),
 
   // ─── Waybills ─────────────────────────────────────────────────────────────
@@ -839,7 +871,7 @@ export const appRouter = router({
       .input(
         z.object({
           id: z.number(),
-          status: z.enum(["draft", "in_transit", "delivered", "cancelled"]),
+          status: z.enum(WAYBILL_STATUS_VALUES),
         })
       )
       .mutation(async ({ input }) => {
@@ -857,15 +889,22 @@ export const appRouter = router({
       }),
 
     delete: publicProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(({ input, ctx }) => deleteWaybill(input.id, ctx.user.name)),
+      .input(z.object({ id: z.number().int().positive() }))
+      .mutation(({ input, ctx }) =>
+        runSoftDelete(() => deleteWaybill(input.id, ctx.user.name), "Не удалось удалить накладную"),
+      ),
   }),
 
   recycleBin: router({
     list: publicProcedure.query(() => getDeletedRecords()),
     restore: publicProcedure
-      .input(z.object({ entityType: z.enum(["counterparty", "contract", "deal", "specification", "waybill", "attachment"]), id: z.number().int().positive() }))
-      .mutation(({ input, ctx }) => restoreDeletedRecord(input.entityType, input.id, ctx.user.name)),
+      .input(z.object({ entityType: z.enum(RECOVERABLE_ENTITY_VALUES), id: z.number().int().positive() }))
+      .mutation(({ input, ctx }) =>
+        runSoftDelete(
+          () => restoreDeletedRecord(input.entityType, input.id, ctx.user.name),
+          "Не удалось восстановить запись",
+        ),
+      ),
   }),
 
   bank: router({

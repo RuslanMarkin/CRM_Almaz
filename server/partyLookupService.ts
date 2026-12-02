@@ -1,3 +1,6 @@
+import { SERVER_CONFIG } from "./_core/config";
+import { ENV } from "./_core/env";
+import { BoundedTtlCache } from "./_core/ttlCache";
 import { RUSSIAN_PARTIES_CATALOG } from "./russianPartiesCatalog";
 
 export interface PartyLookupDetails {
@@ -19,21 +22,12 @@ export interface PartyLookupDetails {
   source: "dadata" | "egrul" | "catalog";
 }
 
-interface CacheEntry {
-  data: PartyLookupDetails | null;
-  expiresAt: number;
-}
-
-const memoryCache = new Map<string, CacheEntry>();
-const CACHE_TTL_SUCCESS_MS = 24 * 60 * 60 * 1000; // 24 hours
-const CACHE_TTL_MISS_MS = 5 * 60 * 1000; // 5 minutes
+const memoryCache = new BoundedTtlCache<PartyLookupDetails | null>(
+  SERVER_CONFIG.externalLookup.cacheMaxEntries,
+);
 
 export function clearPartyLookupCache(): void {
   memoryCache.clear();
-}
-
-function getDaDataToken(): string {
-  return (process.env.DADATA_API_KEY || process.env.DADATA_TOKEN || "").trim();
 }
 
 function formatTitleWord(word: string): string {
@@ -58,7 +52,7 @@ function formatPosition(raw?: string | null): string {
   const normalized = isAllUpper
     ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase()
     : cleaned;
-  return normalized.slice(0, 128);
+  return normalized.slice(0, SERVER_CONFIG.externalLookup.maxPersonPositionLength);
 }
 
 function extractRegionFromAddress(address?: string | null): string {
@@ -350,16 +344,16 @@ export async function lookupPartyByInn(rawInn: string): Promise<PartyLookupDetai
   }
 
   const cached = memoryCache.get(inn);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  if (cached.hit) {
+    return cached.value;
   }
 
-  const token = getDaDataToken();
+  const token = ENV.dadataApiKey;
 
   // 1. Try DaData API if token is configured
   if (token) {
     try {
-      const response = await fetch("https://suggestions.dadata.ru/suggestions/api/4_1/rs/findById/party", {
+      const response = await fetch(SERVER_CONFIG.externalLookup.dadataPartyUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -367,7 +361,7 @@ export async function lookupPartyByInn(rawInn: string): Promise<PartyLookupDetai
           "Authorization": `Token ${token}`,
         },
         body: JSON.stringify({ query: inn, count: 1 }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(SERVER_CONFIG.externalLookup.timeoutMs),
       });
 
       if (response.ok) {
@@ -486,16 +480,15 @@ export async function lookupPartyByInn(rawInn: string): Promise<PartyLookupDetai
             source: "dadata",
           };
 
-          memoryCache.set(inn, {
-            data: result,
-            expiresAt: Date.now() + CACHE_TTL_SUCCESS_MS,
-          });
+          memoryCache.set(inn, result, SERVER_CONFIG.externalLookup.cacheTtlSuccessMs);
 
           return result;
         }
       } else {
         const errorText = await response.text().catch(() => "");
-        console.warn(`[partyLookup] DaData API returned status ${response.status}: ${errorText.slice(0, 150)}`);
+        console.warn(
+          `[partyLookup] DaData API returned status ${response.status}: ${errorText.slice(0, SERVER_CONFIG.externalLookup.maxErrorBodyLogChars)}`,
+        );
       }
     } catch (err: unknown) {
       console.warn(`[partyLookup] DaData API query failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -511,32 +504,26 @@ export async function lookupPartyByInn(rawInn: string): Promise<PartyLookupDetai
       source: "catalog",
     };
 
-    memoryCache.set(inn, {
-      data: result,
-      expiresAt: Date.now() + CACHE_TTL_SUCCESS_MS,
-    });
+    memoryCache.set(inn, result, SERVER_CONFIG.externalLookup.cacheTtlSuccessMs);
 
     return result;
   }
 
   // 3. Fallback to free public EGRUL/EGRIP mirror (egrul.itsoft.ru, no API key required)
   try {
-    const response = await fetch(`https://egrul.itsoft.ru/${inn}.json`, {
+    const response = await fetch(`${SERVER_CONFIG.externalLookup.egrulMirrorBaseUrl}/${inn}.json`, {
       method: "GET",
       headers: {
         "Accept": "application/json",
       },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(SERVER_CONFIG.externalLookup.timeoutMs),
     });
 
     if (response.ok) {
       const json = await response.json();
       const parsed = parseEgrulJson(inn, json);
       if (parsed) {
-        memoryCache.set(inn, {
-          data: parsed,
-          expiresAt: Date.now() + CACHE_TTL_SUCCESS_MS,
-        });
+        memoryCache.set(inn, parsed, SERVER_CONFIG.externalLookup.cacheTtlSuccessMs);
         return parsed;
       }
     } else {
@@ -547,10 +534,7 @@ export async function lookupPartyByInn(rawInn: string): Promise<PartyLookupDetai
   }
 
   // 4. Not found
-  memoryCache.set(inn, {
-    data: null,
-    expiresAt: Date.now() + CACHE_TTL_MISS_MS,
-  });
+  memoryCache.set(inn, null, SERVER_CONFIG.externalLookup.cacheTtlMissMs);
 
   return null;
 }

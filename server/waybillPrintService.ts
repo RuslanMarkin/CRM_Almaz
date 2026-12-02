@@ -1,3 +1,4 @@
+import { DEFAULT_LOCALE, DEFAULT_PACKAGE_TYPE } from "@shared/const";
 import type {
   Contract,
   Counterparty,
@@ -60,7 +61,7 @@ function formatDate(value: Date | string | null | undefined): string {
   if (!value) return "";
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("ru-RU");
+  return date.toLocaleDateString(DEFAULT_LOCALE);
 }
 
 function formatYear(value: Date | string | null | undefined): string {
@@ -88,7 +89,7 @@ function formatMonthNumber(value: Date | string | null | undefined): string {
 function formatMonthName(value: Date | string | null | undefined): string {
   const date = getValidDate(value);
   if (!date) return "";
-  return new Intl.DateTimeFormat("ru-RU", { month: "long" }).format(date);
+  return new Intl.DateTimeFormat(DEFAULT_LOCALE, { month: "long" }).format(date);
 }
 
 function formatCentury(value: Date | string | null | undefined): string {
@@ -105,7 +106,7 @@ function formatNumber(value: string | number | null | undefined, digits = 2): st
   if (value === null || value === undefined || value === "") return "";
   const number = Number(value);
   if (!Number.isFinite(number)) return String(value);
-  return new Intl.NumberFormat("ru-RU", {
+  return new Intl.NumberFormat(DEFAULT_LOCALE, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(number);
@@ -397,7 +398,7 @@ export function generateWaybillPrintHtml(data: WaybillPrintData): string {
         </thead>
         <tbody>
           <tr class="numbers"><td></td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td></tr>
-          <tr><td class="left">Отправлено</td><td>${text(waybill.packageType || "н/у")}</td><td></td><td>${text(waybill.cargoClass)}</td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td></tr>
+          <tr><td class="left">Отправлено</td><td>${text(waybill.packageType || DEFAULT_PACKAGE_TYPE)}</td><td></td><td>${text(waybill.cargoClass)}</td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td><td class="gray"></td></tr>
           <tr><td class="left">Принято</td><td></td><td></td><td>Х</td><td></td><td></td><td></td><td></td><td></td></tr>
         </tbody>
       </table>

@@ -8,9 +8,18 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { Readable } from "node:stream";
+import { SERVER_CONFIG } from "./_core/config";
 import { ENV } from "./_core/env";
 
-const MAX_ATTACHMENT_SIZE = 15 * 1024 * 1024;
+const {
+  maxSizeBytes: MAX_ATTACHMENT_SIZE,
+  s3DefaultRegion,
+  s3PresignedUrlExpiresSeconds,
+  storageKeyPrefix,
+  defaultStorageFileName,
+  maxSafeFileNameLength,
+} = SERVER_CONFIG.attachments;
+
 let bucketChecked = false;
 
 function getS3Client() {
@@ -25,7 +34,7 @@ function getS3Client() {
   }
 
   return new S3Client({
-    region: ENV.s3Region || "us-east-1",
+    region: ENV.s3Region || s3DefaultRegion,
     endpoint: ENV.s3Endpoint || undefined,
     forcePathStyle: ENV.s3ForcePathStyle,
     credentials: hasAccessKey
@@ -51,7 +60,10 @@ export function decodeDataUrl(dataUrl: string): Buffer {
 }
 
 function safeFileName(fileName: string) {
-  return fileName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 160) || "attachment";
+  return (
+    fileName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, maxSafeFileNameLength) ||
+    defaultStorageFileName
+  );
 }
 
 export function usesS3AttachmentStorage() {
@@ -96,7 +108,7 @@ export async function uploadAttachment(input: {
 
   await ensureAttachmentBucketExists();
 
-  const key = `attachments/${input.entityType}/${input.entityId}/${crypto.randomUUID()}-${safeFileName(input.fileName)}`;
+  const key = `${storageKeyPrefix}/${input.entityType}/${input.entityId}/${crypto.randomUUID()}-${safeFileName(input.fileName)}`;
   const client = getS3Client();
   await client.send(
     new PutObjectCommand({
@@ -128,7 +140,7 @@ export async function getAttachmentDownloadUrl(storageKey: string) {
   return getSignedUrl(
     getS3Client(),
     new GetObjectCommand({ Bucket: ENV.s3Bucket, Key: storageKey }),
-    { expiresIn: 15 * 60 },
+    { expiresIn: s3PresignedUrlExpiresSeconds },
   );
 }
 

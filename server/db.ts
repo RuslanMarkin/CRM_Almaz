@@ -3,8 +3,6 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
 import path from "node:path";
 import {
-  InsertUser,
-  users,
   counterparties,
   contracts,
   deals,
@@ -22,13 +20,22 @@ import {
   type InsertOrganizationProfile,
   type InsertWaybill,
 } from "../drizzle/schema";
+import {
+  DEAL_NUMBER_PREFIX,
+  DEFAULT_CARGO_NAME,
+  DEFAULT_CURRENCY,
+  type AttachmentDocumentKind as SharedAttachmentDocumentKind,
+  type AttachmentEntityType as SharedAttachmentEntityType,
+  type RecoverableEntityType,
+} from "@shared/const";
+import { SERVER_CONFIG } from "./_core/config";
 import { ENV } from "./_core/env";
 import { resolveWaybillClosure, type WaybillClosureInput } from "./waybillClosure";
 import { getWaybillEffectiveTonnage } from "../shared/dealEconomics";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
-export type RecoverableEntity = "counterparty" | "contract" | "deal" | "specification" | "waybill" | "attachment";
+export type RecoverableEntity = RecoverableEntityType;
 
 async function writeRecoveryAudit(
   input: {
@@ -49,9 +56,9 @@ async function writeRecoveryAudit(
 }
 
 export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
+  if (!_db && ENV.databaseUrl) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _db = drizzle(ENV.databaseUrl);
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
@@ -71,48 +78,6 @@ export async function migrateDatabase() {
   const baseDir = import.meta.dirname ?? path.dirname(new URL(import.meta.url).pathname);
   const migrationsFolder = path.resolve(baseDir, "..", "drizzle");
   await migrate(db, { migrationsFolder });
-}
-
-// ─── Users ───────────────────────────────────────────────────────────────────
-
-export async function upsertUser(user: InsertUser): Promise<void> {
-  if (!user.openId) throw new Error("User openId is required for upsert");
-  const db = await getDb();
-  if (!db) return;
-
-  const values: InsertUser = { openId: user.openId };
-  const updateSet: Record<string, unknown> = {};
-  const textFields = ["name", "email", "loginMethod"] as const;
-  type TextField = (typeof textFields)[number];
-  const assignNullable = (field: TextField) => {
-    const value = user[field];
-    if (value === undefined) return;
-    const normalized = value ?? null;
-    values[field] = normalized;
-    updateSet[field] = normalized;
-  };
-  textFields.forEach(assignNullable);
-  if (user.lastSignedIn !== undefined) {
-    values.lastSignedIn = user.lastSignedIn;
-    updateSet.lastSignedIn = user.lastSignedIn;
-  }
-  if (user.role !== undefined) {
-    values.role = user.role;
-    updateSet.role = user.role;
-  } else if (user.openId === ENV.ownerOpenId) {
-    values.role = "admin";
-    updateSet.role = "admin";
-  }
-  if (!values.lastSignedIn) values.lastSignedIn = new Date();
-  if (Object.keys(updateSet).length === 0) updateSet.lastSignedIn = new Date();
-  await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
-}
-
-export async function getUserByOpenId(openId: string) {
-  const db = await getDb();
-  if (!db) return undefined;
-  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
 }
 
 // ─── Counterparties ──────────────────────────────────────────────────────────
@@ -163,10 +128,12 @@ export async function updateCounterparty(id: number, data: Partial<InsertCounter
 export async function deleteCounterparty(id: number, actor: string) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  const [record] = await db.select().from(counterparties).where(and(eq(counterparties.id, id), isNull(counterparties.deletedAt))).limit(1);
-  if (!record) throw new Error("Контрагент не найден или уже удалён");
-  await db.update(counterparties).set({ deletedAt: new Date() }).where(eq(counterparties.id, id));
-  await writeRecoveryAudit({ entityType: "counterparty", entityId: id, action: "delete", actor, snapshot: record });
+  await db.transaction(async (tx) => {
+    const [record] = await tx.select().from(counterparties).where(and(eq(counterparties.id, id), isNull(counterparties.deletedAt))).limit(1);
+    if (!record) throw new Error("Контрагент не найден или уже удалён");
+    await tx.update(counterparties).set({ deletedAt: new Date() }).where(eq(counterparties.id, id));
+    await writeRecoveryAudit({ entityType: "counterparty", entityId: id, action: "delete", actor, snapshot: record }, tx);
+  });
 }
 
 // ─── Contracts ───────────────────────────────────────────────────────────────
@@ -236,10 +203,12 @@ export async function updateContract(id: number, data: Partial<InsertContract>) 
 export async function deleteContract(id: number, actor: string) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  const [record] = await db.select().from(contracts).where(and(eq(contracts.id, id), isNull(contracts.deletedAt))).limit(1);
-  if (!record) throw new Error("Договор не найден или уже удалён");
-  await db.update(contracts).set({ deletedAt: new Date() }).where(eq(contracts.id, id));
-  await writeRecoveryAudit({ entityType: "contract", entityId: id, action: "delete", actor, snapshot: record });
+  await db.transaction(async (tx) => {
+    const [record] = await tx.select().from(contracts).where(and(eq(contracts.id, id), isNull(contracts.deletedAt))).limit(1);
+    if (!record) throw new Error("Договор не найден или уже удалён");
+    await tx.update(contracts).set({ deletedAt: new Date() }).where(eq(contracts.id, id));
+    await writeRecoveryAudit({ entityType: "contract", entityId: id, action: "delete", actor, snapshot: record }, tx);
+  });
 }
 
 // ─── Deals ──────────────────────────────────────────────────────────────────
@@ -281,7 +250,7 @@ export async function getDealBySaleSpecificationId(saleSpecificationId: number) 
 export async function getNextDealNumberFromDb(): Promise<string> {
   const existing = await getDeals();
   const year = new Date().getFullYear();
-  const prefix = `СД-${year}/`;
+  const prefix = `${DEAL_NUMBER_PREFIX}${year}/`;
   let maxSeq = 0;
 
   for (const d of existing) {
@@ -335,10 +304,10 @@ export async function createDealFromSpecification(specificationId: number, custo
     saleSpecificationId: spec.id,
     buyerId: spec.counterpartyId,
     sellerId: null,
-    cargoName: spec.cargoName || specData.contract?.subject || "Зерно",
+    cargoName: spec.cargoName || specData.contract?.subject || DEFAULT_CARGO_NAME,
     plannedVolume: spec.volumeTotal ?? undefined,
     salePrice: spec.pricePerUnit ?? undefined,
-    currency: spec.currency ?? "RUB",
+    currency: spec.currency ?? DEFAULT_CURRENCY,
     startDate: spec.startDate ?? undefined,
     endDate: spec.endDate ?? undefined,
     status: "active",
@@ -677,10 +646,12 @@ export async function updateDeal(id: number, data: Partial<InsertDeal>) {
 export async function deleteDeal(id: number, actor: string) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  const [record] = await db.select().from(deals).where(and(eq(deals.id, id), isNull(deals.deletedAt))).limit(1);
-  if (!record) throw new Error("Сделка не найдена или уже удалена");
-  await db.update(deals).set({ deletedAt: new Date() }).where(eq(deals.id, id));
-  await writeRecoveryAudit({ entityType: "deal", entityId: id, action: "delete", actor, snapshot: record });
+  await db.transaction(async (tx) => {
+    const [record] = await tx.select().from(deals).where(and(eq(deals.id, id), isNull(deals.deletedAt))).limit(1);
+    if (!record) throw new Error("Сделка не найдена или уже удалена");
+    await tx.update(deals).set({ deletedAt: new Date() }).where(eq(deals.id, id));
+    await writeRecoveryAudit({ entityType: "deal", entityId: id, action: "delete", actor, snapshot: record }, tx);
+  });
 }
 
 // ─── Specifications ──────────────────────────────────────────────────────────
@@ -790,16 +761,18 @@ export async function updateSpecification(id: number, data: Partial<InsertSpecif
 export async function deleteSpecification(id: number, actor: string) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  const [record] = await db.select().from(specifications).where(and(eq(specifications.id, id), isNull(specifications.deletedAt))).limit(1);
-  if (!record) throw new Error("Спецификация не найдена или уже удалена");
-  await db.update(specifications).set({ deletedAt: new Date() }).where(eq(specifications.id, id));
-  await writeRecoveryAudit({ entityType: "specification", entityId: id, action: "delete", actor, snapshot: record });
+  await db.transaction(async (tx) => {
+    const [record] = await tx.select().from(specifications).where(and(eq(specifications.id, id), isNull(specifications.deletedAt))).limit(1);
+    if (!record) throw new Error("Спецификация не найдена или уже удалена");
+    await tx.update(specifications).set({ deletedAt: new Date() }).where(eq(specifications.id, id));
+    await writeRecoveryAudit({ entityType: "specification", entityId: id, action: "delete", actor, snapshot: record }, tx);
+  });
 }
 
 // ─── Document scan attachments ──────────────────────────────────────────────
 
-export type AttachmentEntityType = "contract" | "specification" | "counterparty" | "organization";
-export type AttachmentDocumentKind = "contract_scan" | "specification_scan" | "statutory_document" | "other";
+export type AttachmentEntityType = SharedAttachmentEntityType;
+export type AttachmentDocumentKind = SharedAttachmentDocumentKind;
 
 export async function getDocumentAttachments(
   entityType: AttachmentEntityType,
@@ -867,12 +840,16 @@ export async function upsertOrganizationProfile(data: Omit<InsertOrganizationPro
 export async function createDocumentAttachment(data: InsertDocumentAttachment) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  await db.insert(documentAttachments).values(data);
+  const insertResult = await db.insert(documentAttachments).values(data);
+  const insertId = Number(insertResult[0].insertId);
+  if (Number.isSafeInteger(insertId) && insertId > 0) {
+    return getDocumentAttachmentById(insertId);
+  }
   const result = await db
     .select()
     .from(documentAttachments)
     .where(and(eq(documentAttachments.entityType, data.entityType), eq(documentAttachments.entityId, data.entityId)))
-    .orderBy(desc(documentAttachments.createdAt))
+    .orderBy(desc(documentAttachments.id))
     .limit(1);
   return result[0];
 }
@@ -880,10 +857,12 @@ export async function createDocumentAttachment(data: InsertDocumentAttachment) {
 export async function deleteDocumentAttachment(id: number, actor: string) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
-  const [record] = await db.select().from(documentAttachments).where(and(eq(documentAttachments.id, id), isNull(documentAttachments.deletedAt))).limit(1);
-  if (!record) throw new Error("Файл не найден или уже удалён");
-  await db.update(documentAttachments).set({ deletedAt: new Date() }).where(eq(documentAttachments.id, id));
-  await writeRecoveryAudit({ entityType: "attachment", entityId: id, action: "delete", actor, snapshot: record });
+  await db.transaction(async (tx) => {
+    const [record] = await tx.select().from(documentAttachments).where(and(eq(documentAttachments.id, id), isNull(documentAttachments.deletedAt))).limit(1);
+    if (!record) throw new Error("Файл не найден или уже удалён");
+    await tx.update(documentAttachments).set({ deletedAt: new Date() }).where(eq(documentAttachments.id, id));
+    await writeRecoveryAudit({ entityType: "attachment", entityId: id, action: "delete", actor, snapshot: record }, tx);
+  });
   return { success: true } as const;
 }
 
@@ -909,7 +888,7 @@ export async function getNextWaybillNumber(tx?: any): Promise<string> {
       .limit(1);
 
     if (!counter) throw new Error("Failed to allocate waybill number");
-    return `${year}-${String(counter.lastNumber).padStart(3, "0")}`;
+    return `${year}-${String(counter.lastNumber).padStart(SERVER_CONFIG.downloads.waybillNumberPadLength, "0")}`;
   };
 
   if (tx) {
@@ -1088,7 +1067,7 @@ async function hydrateWaybillData(data: Partial<InsertWaybill>) {
 
     hydrated.cargoName ??= spec.cargoName ?? undefined;
     hydrated.pricePerUnit ??= spec.pricePerUnit ?? undefined;
-    hydrated.currency ??= spec.currency ?? "RUB";
+    hydrated.currency ??= spec.currency ?? DEFAULT_CURRENCY;
   }
 
   if (hydrated.purchaseSpecificationId) {

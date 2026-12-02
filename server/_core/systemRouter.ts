@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { adminProcedure, anonymousProcedure, router } from "./trpc";
+import { anonymousProcedure, router } from "./trpc";
 
 export const systemRouter = router({
   health: anonymousProcedure
@@ -11,17 +11,4 @@ export const systemRouter = router({
     .query(() => ({
       ok: true,
     })),
-
-  notifyOwner: adminProcedure
-    .input(
-      z.object({
-        title: z.string().min(1, "title is required"),
-        content: z.string().min(1, "content is required"),
-      })
-    )
-    .mutation(async () => {
-      return {
-        success: true,
-      } as const;
-    }),
 });

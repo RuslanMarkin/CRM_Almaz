@@ -3,9 +3,19 @@ import { jwtVerify, SignJWT } from "jose";
 import type { Request } from "express";
 import { parse } from "cookie";
 import { COOKIE_NAME } from "@shared/const";
+import { SERVER_CONFIG } from "./config";
+import { ENV } from "./env";
 
-const SESSION_DURATION_SECONDS = 12 * 60 * 60;
-const SCRYPT_PARAMS = { N: 16_384, r: 8, p: 1 };
+const {
+  sessionDurationSeconds,
+  sessionSecretMinLength,
+  sessionJwtAlgorithm,
+  sessionRole,
+  sessionLoginMethod,
+  scryptParams,
+  scryptSaltBytes,
+  scryptKeyLength,
+} = SERVER_CONFIG.auth;
 
 export type AuthenticatedUser = {
   id: 0;
@@ -26,7 +36,7 @@ type PasswordHashParts = {
 
 function derivePasswordKey(password: string, salt: Buffer, keyLength: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    scryptCallback(password, salt, keyLength, SCRYPT_PARAMS, (error, derivedKey) => {
+    scryptCallback(password, salt, keyLength, scryptParams, (error, derivedKey) => {
       if (error) {
         reject(error);
         return;
@@ -37,9 +47,9 @@ function derivePasswordKey(password: string, salt: Buffer, keyLength: number): P
 }
 
 function sessionSecret(): Uint8Array {
-  const value = process.env.SESSION_SECRET;
-  if (!value || value.length < 32) {
-    throw new Error("SESSION_SECRET must contain at least 32 characters");
+  const value = ENV.sessionSecret;
+  if (!value || value.length < sessionSecretMinLength) {
+    throw new Error(`SESSION_SECRET must contain at least ${sessionSecretMinLength} characters`);
   }
   return new TextEncoder().encode(value);
 }
@@ -48,9 +58,9 @@ function passwordHashParts(value: string): PasswordHashParts | null {
   const [algorithm, n, r, p, salt, hash] = value.split("$");
   if (
     algorithm !== "scrypt" ||
-    n !== String(SCRYPT_PARAMS.N) ||
-    r !== String(SCRYPT_PARAMS.r) ||
-    p !== String(SCRYPT_PARAMS.p) ||
+    n !== String(scryptParams.N) ||
+    r !== String(scryptParams.r) ||
+    p !== String(scryptParams.p) ||
     !salt ||
     !hash
   ) {
@@ -65,14 +75,14 @@ function passwordHashParts(value: string): PasswordHashParts | null {
 }
 
 export async function createPasswordHash(password: string): Promise<string> {
-  const salt = randomBytes(16);
-  const hash = await derivePasswordKey(password, salt, 64);
-  return `scrypt$${SCRYPT_PARAMS.N}$${SCRYPT_PARAMS.r}$${SCRYPT_PARAMS.p}$${salt.toString("base64url")}$${hash.toString("base64url")}`;
+  const salt = randomBytes(scryptSaltBytes);
+  const hash = await derivePasswordKey(password, salt, scryptKeyLength);
+  return `scrypt$${scryptParams.N}$${scryptParams.r}$${scryptParams.p}$${salt.toString("base64url")}$${hash.toString("base64url")}`;
 }
 
 export async function verifyAdminCredentials(username: string, password: string): Promise<boolean> {
-  const configuredUsername = process.env.ADMIN_USERNAME;
-  const configuredPasswordHash = process.env.ADMIN_PASSWORD_HASH;
+  const configuredUsername = ENV.adminUsername;
+  const configuredPasswordHash = ENV.adminPasswordHash;
   if (!configuredUsername || !configuredPasswordHash) return false;
 
   const hashParts = passwordHashParts(configuredPasswordHash);
@@ -82,17 +92,20 @@ export async function verifyAdminCredentials(username: string, password: string)
   }
 
   const candidate = await derivePasswordKey(password, hashParts.salt, hashParts.hash.length);
-  const usernameMatches = Buffer.from(username).length === Buffer.from(configuredUsername).length &&
-    timingSafeEqual(Buffer.from(username), Buffer.from(configuredUsername));
+  const usernameBuffer = Buffer.from(username);
+  const configuredUsernameBuffer = Buffer.from(configuredUsername);
+  const usernameMatches =
+    usernameBuffer.length === configuredUsernameBuffer.length &&
+    timingSafeEqual(usernameBuffer, configuredUsernameBuffer);
   return usernameMatches && timingSafeEqual(candidate, hashParts.hash);
 }
 
 export async function createSessionToken(username: string): Promise<string> {
-  return new SignJWT({ role: "admin", loginMethod: "password" })
-    .setProtectedHeader({ alg: "HS256" })
+  return new SignJWT({ role: sessionRole, loginMethod: sessionLoginMethod })
+    .setProtectedHeader({ alg: sessionJwtAlgorithm })
     .setSubject(username)
     .setIssuedAt()
-    .setExpirationTime(`${SESSION_DURATION_SECONDS}s`)
+    .setExpirationTime(`${sessionDurationSeconds}s`)
     .sign(sessionSecret());
 }
 
@@ -101,12 +114,14 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedU
   if (!token) return null;
 
   try {
-    const { payload } = await jwtVerify(token, sessionSecret(), { algorithms: ["HS256"] });
+    const { payload } = await jwtVerify(token, sessionSecret(), {
+      algorithms: [sessionJwtAlgorithm],
+    });
     if (
-      payload.role !== "admin" ||
-      payload.loginMethod !== "password" ||
+      payload.role !== sessionRole ||
+      payload.loginMethod !== sessionLoginMethod ||
       typeof payload.sub !== "string" ||
-      payload.sub !== process.env.ADMIN_USERNAME
+      payload.sub !== ENV.adminUsername
     ) {
       return null;
     }
@@ -116,8 +131,8 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedU
       openId: payload.sub,
       name: payload.sub,
       email: null,
-      loginMethod: "password",
-      role: "admin",
+      loginMethod: sessionLoginMethod,
+      role: sessionRole,
       createdAt: now,
       updatedAt: now,
       lastSignedIn: now,
@@ -127,4 +142,4 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedU
   }
 }
 
-export const SESSION_MAX_AGE_MS = SESSION_DURATION_SECONDS * 1000;
+export const SESSION_MAX_AGE_MS = sessionDurationSeconds * 1000;
