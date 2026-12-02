@@ -100,6 +100,7 @@ export default function Specifications(props: SpecificationsProps = {}) {
     counterpartyId: preselectedCounterpartyId ? parseInt(preselectedCounterpartyId) : undefined,
   });
 
+  const { data: allSpecs } = trpc.specifications.list.useQuery({});
   const { data: contracts } = trpc.contracts.list.useQuery({});
   const { data: counterparties } = trpc.counterparties.list.useQuery({});
   const { data: deals } = trpc.deals.list.useQuery({});
@@ -113,6 +114,17 @@ export default function Specifications(props: SpecificationsProps = {}) {
       if (created?.id) {
         props.onOpenDeal?.(created.id);
       }
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const attachSpecToDealMutation = trpc.deals.attachSpecification.useMutation({
+    onSuccess: (updatedDeal, variables) => {
+      utils.deals.list.invalidate();
+      utils.specifications.list.invalidate();
+      utils.dashboard.stats.invalidate();
+      toast.success(updatedDeal?.number ? `Спецификация привязана к сделке № ${updatedDeal.number}` : "Спецификация привязана к сделке");
+      props.onOpenDeal?.(variables.dealId);
     },
     onError: (e) => toast.error(e.message),
   });
@@ -372,7 +384,23 @@ export default function Specifications(props: SpecificationsProps = {}) {
                 const isPurchase = contractKind === "purchase";
                 const linkedDeal = isSale
                   ? deals?.find((d) => d.id === spec.dealId || d.saleSpecificationId === spec.id)
-                  : undefined;
+                  : isPurchase && spec.dealId
+                    ? deals?.find((d) => d.id === spec.dealId)
+                    : undefined;
+                const salePurchaseSpecs = isSale && linkedDeal
+                  ? (allSpecs ?? list ?? []).filter((item) => {
+                      const itemKind =
+                        item.contract?.contractKind ??
+                        contracts?.find((c) => c.contract.id === item.specification.contractId)?.contract.contractKind;
+                      return itemKind === "purchase" && item.specification.dealId === linkedDeal.id;
+                    })
+                  : [];
+                const buyerExistingDeals = isSale && !linkedDeal
+                  ? (deals ?? []).filter((d) => d.buyerId === spec.counterpartyId && d.status !== "cancelled")
+                  : [];
+                const activeDealsForPurchase = isPurchase && !linkedDeal
+                  ? (deals ?? []).filter((d) => d.status !== "cancelled")
+                  : [];
                 const statusInfo = SPEC_STATUSES[spec.status as keyof typeof SPEC_STATUSES];
                 const shipped = parseFloat(spec.volumeShipped ?? "0");
                 const total = parseFloat(spec.volumeTotal ?? "0");
@@ -425,6 +453,17 @@ export default function Specifications(props: SpecificationsProps = {}) {
                             ) : (
                               <span className="text-slate-500 block text-[11px]">Без НДС</span>
                             )}
+                          </div>
+                        )}
+                        {salePurchaseSpecs.length > 0 && (
+                          <div className="mt-1.5 rounded border border-amber-200 bg-amber-50/80 px-2 py-1 text-[11px] text-amber-900 space-y-0.5">
+                            <div className="font-semibold">Закупочные спеки ({salePurchaseSpecs.length}):</div>
+                            {salePurchaseSpecs.map((ps) => (
+                              <div key={ps.specification.id} className="truncate">
+                                • № {ps.specification.number} ({ps.counterparty?.shortName ?? ps.counterparty?.name ?? "СХТП"}) · {ps.specification.cargoName || "—"}
+                                {ps.specification.pricePerUnit ? ` · ${formatCurrency(ps.specification.pricePerUnit)}` : ""}
+                              </div>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -497,16 +536,49 @@ export default function Specifications(props: SpecificationsProps = {}) {
                               Сделка № {linkedDeal.number}
                             </Button>
                           ) : (
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="h-7 text-xs gap-1"
-                              disabled={createDealFromSpecMutation.isPending}
-                              onClick={() => createDealFromSpecMutation.mutate({ specificationId: spec.id })}
-                            >
-                              <Zap className="w-3 h-3" />
-                              Создать сделку
-                            </Button>
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 text-xs gap-1"
+                                disabled={createDealFromSpecMutation.isPending}
+                                onClick={() => createDealFromSpecMutation.mutate({ specificationId: spec.id })}
+                              >
+                                <Zap className="w-3 h-3" />
+                                Создать сделку
+                              </Button>
+                              {buyerExistingDeals.length > 0 && (
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 text-xs gap-1"
+                                      disabled={attachSpecToDealMutation.isPending}
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      В сделку
+                                    </Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="start">
+                                    {buyerExistingDeals.map((d) => (
+                                      <DropdownMenuItem
+                                        key={d.id}
+                                        onClick={() =>
+                                          attachSpecToDealMutation.mutate({
+                                            dealId: d.id,
+                                            specificationId: spec.id,
+                                          })
+                                        }
+                                      >
+                                        Сделка № {d.number}{d.cargoName ? ` (${d.cargoName})` : ""}
+                                      </DropdownMenuItem>
+                                    ))}
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              )}
+                            </>
                           )}
                           <Button
                             type="button"
@@ -526,7 +598,61 @@ export default function Specifications(props: SpecificationsProps = {}) {
                           </Button>
                         </div>
                       ) : isPurchase ? (
-                        <span className="text-[11px] text-muted-foreground">Привязывается к сделке через ТТН</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {linkedDeal ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-xs gap-1"
+                              onClick={() => {
+                                if (props.onOpenDeal) {
+                                  props.onOpenDeal(linkedDeal.id);
+                                } else {
+                                  window.location.href = "/deals";
+                                }
+                              }}
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                              Сделка № {linkedDeal.number}
+                            </Button>
+                          ) : activeDealsForPurchase.length > 0 ? (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-xs gap-1"
+                                  disabled={attachSpecToDealMutation.isPending}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  В сделку
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start">
+                                {activeDealsForPurchase.map((d) => {
+                                  const buyerParty = counterparties?.find((c) => c.id === d.buyerId);
+                                  return (
+                                    <DropdownMenuItem
+                                      key={d.id}
+                                      onClick={() =>
+                                        attachSpecToDealMutation.mutate({
+                                          dealId: d.id,
+                                          specificationId: spec.id,
+                                        })
+                                      }
+                                    >
+                                      Сделка № {d.number} · {buyerParty?.shortName ?? buyerParty?.name ?? "Покупатель"} ({d.cargoName})
+                                    </DropdownMenuItem>
+                                  );
+                                })}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">Привязывается к сделке</span>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-[11px] text-muted-foreground">—</span>
                       )}
