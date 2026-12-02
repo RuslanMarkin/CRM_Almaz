@@ -1,7 +1,8 @@
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
-import { COUNTERPARTY_TYPES, CONTRACT_STATUSES, SPEC_STATUSES, WAYBILL_STATUSES, formatDate, formatCurrency } from "@/lib/utils";
+import { COUNTERPARTY_TYPES, CONTRACT_STATUSES, SPEC_STATUSES, WAYBILL_STATUSES, formatDate } from "@/lib/utils";
 import { COUNTERPARTY_STATUSES, type CounterpartyStatus } from "@shared/counterpartyStatus";
-import { COUNTERPARTY_VAT_TYPES, type CounterpartyVatType } from "@shared/counterpartyVat";
+import { COUNTERPARTY_VAT_TYPES } from "@shared/counterpartyVat";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, Building2, BookOpen, ScrollText, Truck, Copy, Trash2 } from "lucide-react";
@@ -39,7 +40,7 @@ export default function CounterpartyDetail() {
       utils.recycleBin.list.invalidate();
       utils.dashboard.stats.invalidate();
       toast.success("Контрагент удалён");
-      setLocation("/legacy-counterparties");
+      setLocation(ROUTES.LEGACY_COUNTERPARTIES);
     },
     onError: (e) => toast.error(e.message),
   });
@@ -54,7 +55,7 @@ export default function CounterpartyDetail() {
     return (
       <div className="p-8 text-center">
         <p className="text-muted-foreground">Контрагент не найден</p>
-        <Link href="/counterparties" className="text-primary text-sm mt-2 inline-block">← Назад</Link>
+        <Link href={ROUTES.COUNTERPARTIES} className="text-primary text-sm mt-2 inline-block">← Назад</Link>
       </div>
     );
   }
@@ -62,7 +63,7 @@ export default function CounterpartyDetail() {
   return (
     <div className="p-6 lg:p-8 max-w-6xl mx-auto">
       {/* Back */}
-      <Link href="/counterparties" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-5 transition-colors">
+      <Link href={ROUTES.COUNTERPARTIES} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-5 transition-colors">
           <ArrowLeft className="w-3.5 h-3.5" />
           Контрагенты
       </Link>
@@ -88,11 +89,11 @@ export default function CounterpartyDetail() {
               <span
                 className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${
                   cp.vatType === "without_vat"
-                    ? "bg-amber-100 text-amber-800 border-amber-200"
-                    : "bg-blue-100 text-blue-800 border-blue-200"
+                    ? COUNTERPARTY_VAT_TYPES.without_vat.badgeColor
+                    : COUNTERPARTY_VAT_TYPES.with_vat.badgeColor
                 }`}
               >
-                {cp.vatType === "without_vat" ? "Без НДС (УСН)" : "С НДС (ОСНО)"}
+                {cp.vatType === "without_vat" ? COUNTERPARTY_VAT_TYPES.without_vat.label : COUNTERPARTY_VAT_TYPES.with_vat.label}
               </span>
             </div>
           </div>

@@ -1,5 +1,15 @@
+import { API_ENDPOINTS } from "@/config/api";
+import { DEFAULT_CURRENCY, toIsoDateInput } from "@/constants/defaults";
+import {
+  CONTRACT_KIND_LABELS,
+  REQUIRED_ROLE_BY_CONTRACT_KIND,
+  type ContractKind,
+  type ContractStatus,
+  type ContractType,
+} from "@/constants/domain";
+import { ROUTES } from "@/constants/routes";
 import { trpc } from "@/lib/trpc";
-import { CONTRACT_STATUSES, CONTRACT_TYPES, formatDate, formatCurrency } from "@/lib/utils";
+import { CONTRACT_STATUSES, formatDate, formatCurrency } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ScanAttachments, type StagedAttachment } from "@/components/ScanAttachments";
 import { Button } from "@/components/ui/button";
@@ -26,26 +36,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
-import { BookOpen, Plus, Search, ChevronDown, Pencil, Trash2, MoreHorizontal, Printer } from "lucide-react";
+import { BookOpen, Plus, Search, Pencil, Trash2, MoreHorizontal, Printer, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Link, useSearch } from "wouter";
-
-type ContractStatus = "draft" | "active" | "suspended" | "completed" | "terminated";
-type ContractType = "framework" | "one_time" | "service";
-type ContractKind = "purchase" | "sale" | "carriage";
-
-const CONTRACT_KIND_LABELS: Record<ContractKind, string> = {
-  purchase: "Покупка",
-  sale: "Продажа",
-  carriage: "Перевозка",
-};
-
-const requiredRoleByContractKind: Record<ContractKind, "seller" | "buyer" | "carrier"> = {
-  purchase: "seller",
-  sale: "buyer",
-  carriage: "carrier",
-};
 
 interface FormState {
   number: string;
@@ -70,7 +64,7 @@ const emptyForm: FormState = {
   startDate: "",
   endDate: "",
   amount: "",
-  currency: "RUB",
+  currency: DEFAULT_CURRENCY,
   status: "draft",
   notes: "",
 };
@@ -78,9 +72,10 @@ const emptyForm: FormState = {
 export default function Contracts() {
   const searchStr = useSearch();
   const params = new URLSearchParams(searchStr);
-  const preselectedCounterpartyId = params.get("counterpartyId");
+  const urlCounterpartyId = params.get("counterpartyId");
   const shouldAutoOpenCreate = params.get("create") === "1";
 
+  const [counterpartyFilter, setCounterpartyFilter] = useState<string>(urlCounterpartyId ?? "");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -88,17 +83,20 @@ export default function Contracts() {
   const [stagedScans, setStagedScans] = useState<StagedAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasAutoOpenedCreate, setHasAutoOpenedCreate] = useState(false);
-  const [statusDialogId, setStatusDialogId] = useState<number | null>(null);
   const [form, setForm] = useState<FormState>({
     ...emptyForm,
-    counterpartyId: preselectedCounterpartyId ?? "",
+    counterpartyId: urlCounterpartyId ?? "",
   });
   const utils = trpc.useUtils();
+
+  useEffect(() => {
+    setCounterpartyFilter(urlCounterpartyId ?? "");
+  }, [urlCounterpartyId]);
 
   const { data: list, isLoading } = trpc.contracts.list.useQuery({
     search: search || undefined,
     status: statusFilter || undefined,
-    counterpartyId: preselectedCounterpartyId ? parseInt(preselectedCounterpartyId) : undefined,
+    counterpartyId: counterpartyFilter ? parseInt(counterpartyFilter, 10) : undefined,
   });
 
   const { data: counterparties } = trpc.counterparties.list.useQuery({});
@@ -122,7 +120,6 @@ export default function Contracts() {
   const updateStatusMutation = trpc.contracts.updateStatus.useMutation({
     onSuccess: () => {
       utils.contracts.list.invalidate();
-      setStatusDialogId(null);
       toast.success("Статус обновлён");
     },
     onError: (e) => toast.error(e.message),
@@ -146,7 +143,7 @@ export default function Contracts() {
   function openCreate() {
     setEditId(null);
     setStagedScans([]);
-    setForm({ ...emptyForm, counterpartyId: preselectedCounterpartyId ?? "" });
+    setForm({ ...emptyForm, counterpartyId: counterpartyFilter });
     setDialogOpen(true);
   }
 
@@ -159,10 +156,10 @@ export default function Contracts() {
       contractKind: (row.contract.contractKind ?? "purchase") as ContractKind,
       type: row.contract.type ?? "framework",
       subject: row.contract.subject ?? "",
-      startDate: row.contract.startDate ? new Date(row.contract.startDate).toISOString().split("T")[0] : "",
-      endDate: row.contract.endDate ? new Date(row.contract.endDate).toISOString().split("T")[0] : "",
+      startDate: toIsoDateInput(row.contract.startDate),
+      endDate: toIsoDateInput(row.contract.endDate),
       amount: row.contract.amount ?? "",
-      currency: row.contract.currency ?? "RUB",
+      currency: row.contract.currency ?? DEFAULT_CURRENCY,
       status: row.contract.status ?? "draft",
       notes: row.contract.notes ?? "",
     });
@@ -170,13 +167,13 @@ export default function Contracts() {
   }
 
   function openPrintForm(id: number) {
-    window.open(`/api/contracts/${id}/print`, "_blank");
+    window.open(API_ENDPOINTS.contracts.print(id), "_blank");
   }
 
   async function openDraftPrintForm() {
     try {
       const cp = counterparties?.find((item) => String(item.id) === form.counterpartyId);
-      const response = await fetch("/api/contracts/print-preview", {
+      const response = await fetch(API_ENDPOINTS.contracts.printPreview, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -297,13 +294,13 @@ export default function Contracts() {
   function handleContractKindChange(contractKind: ContractKind) {
     setForm((current) => {
       const selected = counterparties?.find((counterparty) => String(counterparty.id) === current.counterpartyId);
-      const roleMatches = selected?.businessRole === requiredRoleByContractKind[contractKind];
+      const roleMatches = selected?.businessRole === REQUIRED_ROLE_BY_CONTRACT_KIND[contractKind];
       return { ...current, contractKind, counterpartyId: roleMatches ? current.counterpartyId : "" };
     });
   }
 
   const eligibleCounterparties = counterparties?.filter(
-    (counterparty) => counterparty.businessRole === requiredRoleByContractKind[form.contractKind],
+    (counterparty) => counterparty.businessRole === REQUIRED_ROLE_BY_CONTRACT_KIND[form.contractKind],
   );
 
   const f = (key: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -316,10 +313,14 @@ export default function Contracts() {
     }
     if (hasAutoOpenedCreate) return;
     setEditId(null);
-    setForm({ ...emptyForm, counterpartyId: preselectedCounterpartyId ?? "" });
+    setForm({ ...emptyForm, counterpartyId: urlCounterpartyId ?? "" });
     setDialogOpen(true);
     setHasAutoOpenedCreate(true);
-  }, [hasAutoOpenedCreate, preselectedCounterpartyId, shouldAutoOpenCreate]);
+  }, [hasAutoOpenedCreate, urlCounterpartyId, shouldAutoOpenCreate]);
+
+  const filteredCounterparty = counterpartyFilter
+    ? counterparties?.find((cp) => String(cp.id) === counterpartyFilter)
+    : undefined;
 
   return (
     <div className="p-6 lg:p-8 max-w-7xl mx-auto">
@@ -337,7 +338,7 @@ export default function Contracts() {
       </div>
 
       {/* Filters */}
-      <div className="flex gap-3 mb-4">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="relative flex-1 max-w-xs">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <Input
@@ -358,6 +359,25 @@ export default function Contracts() {
             ))}
           </SelectContent>
         </Select>
+        {counterpartyFilter && (
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-900">
+            <span>Контрагент: {filteredCounterparty?.shortName ?? filteredCounterparty?.name ?? `#${counterpartyFilter}`}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setCounterpartyFilter("");
+                if (window.location.search) {
+                  window.history.replaceState(null, "", window.location.pathname);
+                }
+              }}
+              className="rounded-full p-0.5 hover:bg-emerald-100 text-emerald-800"
+              aria-label="Сбросить фильтр по контрагенту"
+              title="Сбросить фильтр"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -405,7 +425,7 @@ export default function Contracts() {
                     </td>
                     <td className="px-4 py-3 hidden md:table-cell">
                       {cp ? (
-                        <Link href={`/counterparties/${cp.id}`} className="text-sm text-foreground hover:text-primary transition-colors">
+                        <Link href={ROUTES.counterpartyDetail(cp.id)} className="text-sm text-foreground hover:text-primary transition-colors">
                             {cp.shortName ?? cp.name}
                         </Link>
                       ) : <span className="text-muted-foreground">—</span>}
@@ -416,7 +436,7 @@ export default function Contracts() {
                       </span>
                     </td>
                     <td className="px-4 py-3 hidden xl:table-cell">
-                      <span className="text-sm text-foreground">{formatCurrency(contract.amount, contract.currency ?? "RUB")}</span>
+                      <span className="text-sm text-foreground">{formatCurrency(contract.amount, contract.currency ?? DEFAULT_CURRENCY)}</span>
                     </td>
                     <td className="px-4 py-3 hidden xl:table-cell">
                       <span className="text-xs text-muted-foreground">{formatDate(contract.createdAt)}</span>

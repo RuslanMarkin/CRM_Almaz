@@ -27,7 +27,9 @@ export default function Login() {
       setError(
         cause instanceof TRPCClientError && cause.data?.code === "UNAUTHORIZED"
           ? "Неверный логин или пароль"
-          : "Не удалось выполнить вход. Повторите попытку.",
+          : cause instanceof TRPCClientError && cause.data?.code === "TOO_MANY_REQUESTS"
+            ? cause.message
+            : "Не удалось выполнить вход. Повторите попытку.",
       );
     }
   }

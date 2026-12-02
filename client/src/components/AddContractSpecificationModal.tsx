@@ -1,8 +1,19 @@
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
-import { X, Upload, Check, Trash2 } from "lucide-react";
+import { X, Upload, Trash2 } from "lucide-react";
 import type { CreatedSpecificationPayload } from "@shared/dealDeskPrefill";
+import {
+  ATTACHMENT_UPLOAD_CONFIG,
+  COMMON_SPEC_CROPS,
+  DEFAULT_CARGO_NAME,
+  DEFAULT_CURRENCY,
+  DEFAULT_SPEC_NEXT_NUMBER,
+  DEFAULT_VAT_RATE,
+  DEFAULT_WEIGHT_UNIT,
+  VAT_RATE_PRESETS,
+} from "@/constants/defaults";
+import { CONTRACT_KIND_LABELS, SPEC_STATUSES } from "@/constants/domain";
 
 export interface ContractRef {
   id: number;
@@ -35,17 +46,6 @@ export interface AddContractSpecificationModalProps {
   onCreated?: (created: CreatedSpecificationPayload) => void;
 }
 
-const COMMON_CROPS = [
-  "Пшеница продовольственная 3 класс",
-  "Пшеница 4 класс",
-  "Ячмень яровой",
-  "Кукуруза",
-  "Подсолнечник",
-  "Соя",
-  "Рапс",
-  "Горох",
-];
-
 function readAsDataUrl(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -60,7 +60,7 @@ export function AddContractSpecificationModal({
   onClose,
   contract,
   counterpartyName,
-  nextNumber = "1",
+  nextNumber = DEFAULT_SPEC_NEXT_NUMBER,
   editingSpec,
   onSuccess,
   onCreated,
@@ -69,7 +69,7 @@ export function AddContractSpecificationModal({
   const [cargoName, setCargoName] = useState("");
   const [volumeTotal, setVolumeTotal] = useState("");
   const [pricePerUnit, setPricePerUnit] = useState("");
-  const [vatRate, setVatRate] = useState("10");
+  const [vatRate, setVatRate] = useState(DEFAULT_VAT_RATE);
   const [status, setStatus] = useState<"draft" | "active" | "completed" | "cancelled">("active");
   const [loadingAddress, setLoadingAddress] = useState("");
   const [unloadingAddress, setUnloadingAddress] = useState("");
@@ -90,7 +90,7 @@ export function AddContractSpecificationModal({
         setCargoName(editingSpec.cargoName || "");
         setVolumeTotal(editingSpec.volumeTotal ? String(editingSpec.volumeTotal) : "");
         setPricePerUnit(editingSpec.pricePerUnit ? String(editingSpec.pricePerUnit) : "");
-        setVatRate(editingSpec.vatRate || "10");
+        setVatRate(editingSpec.vatRate || DEFAULT_VAT_RATE);
         setStatus(editingSpec.status || "active");
         setLoadingAddress(editingSpec.loadingAddress || "");
         setUnloadingAddress(editingSpec.unloadingAddress || "");
@@ -98,10 +98,10 @@ export function AddContractSpecificationModal({
         setSelectedFile(null);
       } else {
         setNumber(nextNumber);
-        setCargoName("Пшеница продовольственная 3 класс");
+        setCargoName(DEFAULT_CARGO_NAME);
         setVolumeTotal("");
         setPricePerUnit("");
-        setVatRate("10");
+        setVatRate(DEFAULT_VAT_RATE);
         setStatus("active");
         setLoadingAddress("");
         setUnloadingAddress("");
@@ -150,7 +150,7 @@ export function AddContractSpecificationModal({
             cargoName: cargoName.trim() || undefined,
             volumeTotal: volumeTotal.trim(),
             pricePerUnit: pricePerUnit.trim(),
-            vatRate: vatRate.trim() || "10",
+            vatRate: vatRate.trim() || DEFAULT_VAT_RATE,
             status,
             loadingAddress: loadingAddress.trim() || undefined,
             unloadingAddress: unloadingAddress.trim() || undefined,
@@ -166,9 +166,9 @@ export function AddContractSpecificationModal({
           cargoName: cargoName.trim() || undefined,
           volumeTotal: volumeTotal.trim(),
           pricePerUnit: pricePerUnit.trim(),
-          vatRate: vatRate.trim() || "10",
-          unit: "т",
-          currency: "RUB",
+          vatRate: vatRate.trim() || DEFAULT_VAT_RATE,
+          unit: DEFAULT_WEIGHT_UNIT,
+          currency: DEFAULT_CURRENCY,
           status,
           loadingAddress: loadingAddress.trim() || undefined,
           unloadingAddress: unloadingAddress.trim() || undefined,
@@ -185,7 +185,7 @@ export function AddContractSpecificationModal({
               documentKind: "specification_scan",
               specificationId: specId,
               fileName: selectedFile.name,
-              contentType: selectedFile.type || "application/octet-stream",
+              contentType: selectedFile.type || ATTACHMENT_UPLOAD_CONFIG.DEFAULT_CONTENT_TYPE,
               size: selectedFile.size,
               dataUrl,
             });
@@ -276,7 +276,7 @@ export function AddContractSpecificationModal({
         <div className="agro-dialog-head" style={{ borderBottom: "1px solid var(--line)", paddingBottom: "12px", marginBottom: "16px" }}>
           <div>
             <div className="agro-dialog-kicker">
-              {contract.contractKind === "purchase" ? "Закупка" : contract.contractKind === "sale" ? "Реализация" : "Перевозка"} · Договор № {contract.number}
+              {contract.contractKind ? CONTRACT_KIND_LABELS[contract.contractKind] : CONTRACT_KIND_LABELS.carriage} · Договор № {contract.number}
             </div>
             <h2 style={{ margin: "2px 0 0", fontSize: "20px" }}>
               {editingSpec ? `Редактирование спецификации № ${editingSpec.number}` : "Новая спецификация"}
@@ -336,7 +336,7 @@ export function AddContractSpecificationModal({
 
             {/* Quick chips for crops */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" }}>
-              {COMMON_CROPS.map((crop) => (
+              {COMMON_SPEC_CROPS.map((crop) => (
                 <button
                   type="button"
                   key={crop}
@@ -409,13 +409,7 @@ export function AddContractSpecificationModal({
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                {[
-                  { label: "Без НДС (0%)", value: "0" },
-                  { label: "5%", value: "5" },
-                  { label: "10%", value: "10" },
-                  { label: "20%", value: "20" },
-                  { label: "22%", value: "22" },
-                ].map((rate) => (
+                {VAT_RATE_PRESETS.map((rate) => (
                   <button
                     type="button"
                     key={rate.value}
@@ -538,12 +532,18 @@ export function AddContractSpecificationModal({
                   <input
                     type="file"
                     style={{ display: "none" }}
-                    accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"
+                    accept={ATTACHMENT_UPLOAD_CONFIG.ACCEPTED_EXTENSIONS}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) {
-                        if (f.size > 15 * 1024 * 1024) {
-                          toast.error("Файл слишком большой (макс. 15 МБ)");
+                        if (f.size <= 0) {
+                          toast.error("Файл пустой");
+                          e.target.value = "";
+                          return;
+                        }
+                        if (f.size > ATTACHMENT_UPLOAD_CONFIG.MAX_FILE_SIZE_BYTES) {
+                          toast.error(`Файл слишком большой (макс. ${ATTACHMENT_UPLOAD_CONFIG.MAX_FILE_SIZE_MB} МБ)`);
+                          e.target.value = "";
                           return;
                         }
                         setSelectedFile(f);

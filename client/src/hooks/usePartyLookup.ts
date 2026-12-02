@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { API_ENDPOINTS } from "@/config/api";
 
 export interface PartyLookupResult {
   inn: string;
@@ -40,7 +41,7 @@ export function usePartyLookup() {
     setError(null);
 
     try {
-      const res = await fetch(`/api/party/${inn}`);
+      const res = await fetch(API_ENDPOINTS.party.byInn(inn));
       if (requestIdRef.current !== requestId) {
         return null;
       }
