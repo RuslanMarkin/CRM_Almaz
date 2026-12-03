@@ -4,7 +4,7 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { getContractById, getDocumentAttachmentById, getOrganizationProfile, getWaybillDetails, migrateDatabase } from "../db";
-import { getAttachmentDownloadUrl, getAttachmentStream, decodeDataUrl } from "../attachmentStorage";
+import { getAttachmentObject, decodeDataUrl } from "../attachmentStorage";
 import { generateContractPrintHtml } from "../contractPrintService";
 import { generateWaybillPrintHtml } from "../waybillPrintService";
 import { generateWaybillXlsx } from "../waybillXlsxService";
@@ -98,42 +98,64 @@ async function startServer() {
         attachment.fileName || SERVER_CONFIG.attachments.defaultDownloadFileName,
       );
 
-      res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.privateNoStore);
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader(
-        "Content-Disposition",
-        `${dispositionType}; filename*=UTF-8''${encodedFileName}`
-      );
-      res.setHeader(
-        "Content-Type",
-        isSafeInline && attachment.contentType
-          ? attachment.contentType
-          : SERVER_CONFIG.attachments.defaultFallbackContentType,
-      );
+      const applyAttachmentHeaders = () => {
+        res.setHeader("Cache-Control", SERVER_CONFIG.httpCache.privateNoStore);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader(
+          "Content-Disposition",
+          `${dispositionType}; filename*=UTF-8''${encodedFileName}`,
+        );
+        res.setHeader(
+          "Content-Type",
+          isSafeInline && attachment.contentType
+            ? attachment.contentType
+            : SERVER_CONFIG.attachments.defaultFallbackContentType,
+        );
+      };
 
       if (attachment.storageKey) {
         try {
-          const downloadUrl = await getAttachmentDownloadUrl(attachment.storageKey);
-          res.redirect(302, downloadUrl);
-          return;
-        } catch (s3Error) {
-          console.warn("Direct presigned redirect failed, attempting fallback stream:", s3Error);
-          const stream = await getAttachmentStream(attachment.storageKey);
+          const { stream, contentLength } = await getAttachmentObject(attachment.storageKey);
+          applyAttachmentHeaders();
+          if (typeof contentLength === "number" && contentLength >= 0) {
+            res.setHeader("Content-Length", String(contentLength));
+          }
           stream.on("error", (streamErr) => {
-            console.error("Attachment fallback stream error:", streamErr);
+            console.error("Attachment stream error:", streamErr);
             if (!res.headersSent) {
               res.status(500).json({ error: "Failed to stream attachment file" });
             } else {
               res.destroy();
             }
           });
+          res.on("close", () => {
+            if (!stream.destroyed) {
+              stream.destroy();
+            }
+          });
           stream.pipe(res);
           return;
+        } catch (s3Error: any) {
+          const isNotFound =
+            s3Error?.name === "NoSuchKey" ||
+            s3Error?.name === "NotFound" ||
+            s3Error?.Code === "NoSuchKey" ||
+            s3Error?.$metadata?.httpStatusCode === 404;
+          if (isNotFound) {
+            if (!attachment.dataUrl) {
+              res.status(404).json({ error: "Attachment file not found in storage" });
+              return;
+            }
+            console.warn("Attachment object missing in S3, falling back to dataUrl:", attachment.storageKey);
+          } else {
+            throw s3Error;
+          }
         }
       }
 
       if (attachment.dataUrl) {
         const buffer = decodeDataUrl(attachment.dataUrl);
+        applyAttachmentHeaders();
         res.setHeader("Content-Length", String(buffer.length));
         res.send(buffer);
         return;
