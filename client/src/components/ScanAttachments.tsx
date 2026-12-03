@@ -133,6 +133,18 @@ export function ScanAttachments({
   }
 
   function openAttachment(url: string, fileName: string) {
+    const isDataUrl = url.startsWith("data:");
+    if (!isDataUrl) {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fileName;
+        link.click();
+      }
+      return;
+    }
+
     const win = window.open("", "_blank");
     if (!win) {
       const link = document.createElement("a");

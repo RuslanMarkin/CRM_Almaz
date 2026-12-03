@@ -122,18 +122,28 @@ export async function uploadAttachment(input: {
   return key;
 }
 
-export async function getAttachmentStream(storageKey: string): Promise<Readable> {
+export async function getAttachmentObject(
+  storageKey: string,
+): Promise<{ stream: Readable; contentLength?: number }> {
   const client = getS3Client();
   const response = await client.send(
     new GetObjectCommand({
       Bucket: ENV.s3Bucket,
       Key: storageKey,
-    })
+    }),
   );
   if (!response.Body) {
     throw new Error(`Empty body for attachment object "${storageKey}"`);
   }
-  return response.Body as Readable;
+  return {
+    stream: response.Body as Readable,
+    contentLength: response.ContentLength,
+  };
+}
+
+export async function getAttachmentStream(storageKey: string): Promise<Readable> {
+  const { stream } = await getAttachmentObject(storageKey);
+  return stream;
 }
 
 export async function getAttachmentDownloadUrl(storageKey: string) {
